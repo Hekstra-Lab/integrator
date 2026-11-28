@@ -57,7 +57,7 @@ if [ ${#want[@]} -eq 0 ]; then
   if [ -n "$TEMPLATE" ]; then
     want=(ccsym pdz2 refine basis basiscmp cost)
   else
-    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth050 simtruth050b simbias simmosaiccc simwindow simwindow050)
+    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simmosaiccc simwindow simwindow050)
   fi
 fi
 has() { printf '%s\n' "${want[@]}" | grep -qx "$1"; }
@@ -227,17 +227,19 @@ sim_truth_set() {
 sim_truth_set simtruth025 mos025 mos025_pc_m0_default
 sim_truth_set simtruth025b mos025_41 mos025_pc_m0_default41
 sim_truth_set simtruth005 mos005 mos005_pc_m0_default
+sim_truth_set simtruth010 mos010_default mos010_pc_default
+sim_truth_set simtruth010b mos010_default_41 mos010_pc_default41
 sim_truth_set simtruth050 mos050 mos050_pc_m0_default
 sim_truth_set simtruth050b mos050_41 mos050_pc_m0_default41
 # the median and sd of the relative deviation from truth per bin of truth intensity, one column per mosaic spread
 # (25x25 shoeboxes), and the same for 25x25 against 41x41 at 0.25 and 0.50
 if has simbias; then
-  MT=() ; for t in mos005:0.05 mos025:0.25 mos050:0.50; do f="$DATA/sim_truth_scores_${t%%:*}_pc.csv"; [ -f "$f" ] && MT+=("mosaic ${t#*:}°=$f"); done
+  MT=() ; for t in mos005:0.05 mos010_default:0.10 mos025:0.25 mos050:0.50; do f="$DATA/sim_truth_scores_${t%%:*}_pc.csv"; [ -f "$f" ] && MT+=("mosaic ${t#*:}°=$f"); done
   BM=laue_integrate,svae_bg_rb,t0_rb,p2_rb,b1_rb,geom_both_rb
   [ ${#MT[@]} -gt 0 ] && step simbias "${PY[@]}" scripts/figures/fig_sim_truth_scores.py --mosaic "${MT[@]}" --methods $BM --out sim_truth_bias_mosaic
   [ ${#MT[@]} -gt 0 ] && step simbias "${PY[@]}" scripts/figures/fig_sim_truth_scores.py --mosaic "${MT[@]}" \
     --methods laue_integrate,svae_bg_posterior,t0_posterior,p2_posterior,b1_posterior,geom_both_posterior --out sim_truth_bias_mosaic_posterior
-  WT=(); for t in mos025:0.25 mos050:0.50; do for w in "":25x25 _41:41x41; do f="$DATA/sim_truth_scores_${t%%:*}${w%%:*}_pc.csv"; [ -f "$f" ] && WT+=("${t#*:}°, ${w#*:}=$f"); done; done
+  WT=(); for t in mos010_default:0.10 mos025:0.25 mos050:0.50; do for w in "":25x25 _41:41x41; do f="$DATA/sim_truth_scores_${t%%:*}${w%%:*}_pc.csv"; [ -f "$f" ] && WT+=("${t#*:}°, ${w#*:}=$f"); done; done
   [ ${#WT[@]} -gt 0 ] && step simbias "${PY[@]}" scripts/figures/fig_sim_truth_scores.py --mosaic "${WT[@]}" --methods $BM --out sim_truth_bias_window
 fi
 # careless.stats (every tool) and phenix's per-shell R-work / R-free, mos010 against mos025, careless seed 1:
@@ -277,10 +279,11 @@ if has simwindow && [ -f "$DATA/sim_downstream_mos025_41/downstream_careless_sta
   done
 fi
 # careless.stats and phenix R-work / R-free across every mosaic row on the averaged-checkpoint protocol, careless seed 1
-MOSROWS=(mos005_pc_m0_default="mosaic 0.05°" mos025_pc_m0_default="mosaic 0.25°" mos050_pc_m0_default="mosaic 0.50°")
+# DIR:DATASET=LABEL, DIR the sim_downstream_<DIR> directory (mos010 keeps its default-macrocycle laue-dials run)
+MOSROWS=(mos005:mos005_pc_m0_default="mosaic 0.05°" mos010_default:mos010_pc_default="mosaic 0.10°" mos025:mos025_pc_m0_default="mosaic 0.25°" mos050:mos050_pc_m0_default="mosaic 0.50°")
 if has simmosaiccc && [ -f "$DATA/sim_downstream_mos005/downstream_careless_stats.csv" ]; then
   CS=(); RS=(); LB=()
-  for r in "${MOSROWS[@]}"; do d=${r%%=*}; k=${d%%_pc*}; [ -f "$DATA/sim_downstream_$k/downstream_careless_stats.csv" ] || continue
+  for r in "${MOSROWS[@]}"; do k=${r%%:*}; r=${r#*:}; [ -f "$DATA/sim_downstream_$k/downstream_careless_stats.csv" ] || continue
     CS+=("$DATA/sim_downstream_$k/downstream_careless_stats.csv"); RS+=("$DATA/sim_downstream_$k/downstream_refine_shells.csv"); LB+=(--dataset-label "$r"); done
   # --facet overlay takes exactly two datasets; with three, --facet method draws a line per mosaic spread
   for f in dataset method; do

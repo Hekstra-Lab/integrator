@@ -616,8 +616,14 @@ def draw_by_dataset(df: pl.DataFrame, args) -> int:
         ds = [d for d in datasets if panel.filter(dataset=d).height]
         if not ds:
             continue
-        P = figstyle().panels(f"1x{len(ds)}", shared=False)
+        # one row while the panels fit the width; four datasets go two by two
+        cols = 2 if len(ds) == 4 else min(3, len(ds))
+        rows = (len(ds) + cols - 1) // cols
+        P = figstyle().panels(f"{rows}x{cols}" if rows > 1 else f"1x{cols}", shared=False)
         flat = list(np.ravel(np.asarray(P.axs, dtype=object)))
+        for ax in flat[len(ds):]:
+            ax.set_visible(False)
+        flat = flat[:len(ds)]
         lo, hi = np.inf, -np.inf
         for i, d in enumerate(ds):
             ax = flat[i]
@@ -636,7 +642,7 @@ def draw_by_dataset(df: pl.DataFrame, args) -> int:
                     ax.plot(x, part["value"], lw=0.9, marker="o", ms=2, color=c, label=lab)
                 lo, hi = min(lo, float(part["lo"].min())), max(hi, float(part["hi"].max()))
             resolution_ticks(ax, panel.filter(dataset=d)["shell"].to_list(), P)
-            ax.set_ylabel(label_parts(tool, statistic)[0] + better_arrow(tool, statistic) if i == 0 else "")
+            ax.set_ylabel(label_parts(tool, statistic)[0] + better_arrow(tool, statistic) if i % cols == 0 else "")
             P.head(ax, i, names.get(d, d))
         pad = 0.04 * (hi - lo)
         for ax in flat:
