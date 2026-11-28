@@ -868,14 +868,17 @@ def table_sim_downstream() -> None:
           "table, combined with weights equal to the number of free reflections per shell.")
 
 
-# mos010 against mos025 (mosaic spread 0.10 and 0.25, otherwise the same datsimx row), every
-# careless seed each has: (collect_downstream.py directory, dataset key). mos025's arms are the
-# epoch-39-59 averaged exports; mos010's svae_bg, T0 and P2 rows are last-epoch exports. Both are
-# compared at careless seed 1, the one seed every mos010 arm has.
+# The four datsimx mosaic rows (mosaic spread 0.05, 0.10, 0.25, 0.50, otherwise the same row): (collect_downstream.py
+# directory, dataset key). Every model export averages the checkpoints of epochs 39-59; mos005/025/050 go through
+# laue-dials with optimize_indexing n_macrocycles=0, mos010 keeps its default-macrocycle run. Careless seed 1, the
+# one seed every row has.
 SIM_MOSAIC = {
-    "mos010": (ROOT / "docs" / "figures" / "data" / "sim_downstream", "mos010_pc_default"),
+    "mos005": (ROOT / "docs" / "figures" / "data" / "sim_downstream_mos005", "mos005_pc_m0_default"),
+    "mos010": (ROOT / "docs" / "figures" / "data" / "sim_downstream_mos010_default", "mos010_pc_default"),
     "mos025": (ROOT / "docs" / "figures" / "data" / "sim_downstream_mos025", "mos025_pc_m0_default"),
+    "mos050": (ROOT / "docs" / "figures" / "data" / "sim_downstream_mos050", "mos050_pc_m0_default"),
 }
+SIM_MOSAIC_LABEL = {"mos005": "0.05", "mos010": "0.10", "mos025": "0.25", "mos050": "0.50"}
 SIM_MOSAIC_SEED = 1
 SIM_MOSAIC_ARMS = {
     "laue_integrate": ("laue.integrate", "summation / fit"),
@@ -953,47 +956,54 @@ def _sim_mosaic_rows():
 
 
 def table_sim_mosaic() -> None:
-    """mos010 against mos025: refinement and careless.stats per arm, averaged over careless seeds.
+    """Every mosaic row: refinement and careless.stats per arm, careless seed 1, one table row per mosaic spread and arm.
 
-    The two datasets are one datsimx row at mosaic spread 0.10 and 0.25, through the same
-    laue-dials (mos025 with optimize_indexing n_macrocycles=0), 25x25 shoeboxes, careless
-    config 4 and two phenix passes against one pinned R-free set.
+    The datasets are one datsimx row at four mosaic spreads, through laue-dials, 25x25 shoeboxes,
+    careless config 4 and two phenix passes against one pinned R-free set.
     """
-    rows, sets = _sim_mosaic_rows()
-    if not rows:
+    wide, sets = _sim_mosaic_rows()
+    if not wide:
         return
-    lab = {"mos010": "0.10", "mos025": "0.25"}
-
-    def only(*suffixes):
-        return [{k: v for k, v in r.items() if k in ("arm", "export") or k.endswith(suffixes)} for r in rows]
-
-    t = Table(only("_r_work", "_r_free", "_d_laue", "_r_F"))
-    t.column("arm", label="arm")
-    t.column("export", label="export")
+    rows = []
     for k in sets:
-        t.column(f"{k}_r_work", label=rf"$R_\mathrm{{work}}$, {lab[k]}", fmt="{:.4f}", best="min")
-        t.column(f"{k}_r_free", label=rf"$R_\mathrm{{free}}$, {lab[k]}", fmt="{:.4f}", best="min")
-        t.column(f"{k}_d_laue", label=rf"$\Delta R_\mathrm{{free}}$ vs laue, {lab[k]}", fmt="{:+.4f}", best="min")
-        t.column(f"{k}_r_F", label=rf"$r_F$ vs truth, {lab[k]}", fmt="{:.3f}", best="min")
+        for r in wide:
+            if f"{k}_r_free" not in r:
+                continue
+            rows.append({"mosaic": SIM_MOSAIC_LABEL[k], "arm": r["arm"], "export": r["export"],
+                         **{key[len(k) + 1:]: v for key, v in r.items() if key.startswith(k + "_")}})
+
+    def only(*keys):
+        return [{k: v for k, v in r.items() if k in ("mosaic", "arm", "export") + keys} for r in rows]
+
+    def head(t):
+        t.column("mosaic", label=r"mosaic ($^\circ$)")
+        t.column("arm", label="arm")
+        t.column("export", label="export")
+
+    t = Table(only("r_work", "r_free", "d_laue", "r_F"))
+    head(t)
+    t.column("r_work", label=r"$R_\mathrm{work}$", fmt="{:.4f}")
+    t.column("r_free", label=r"$R_\mathrm{free}$", fmt="{:.4f}")
+    t.column("d_laue", label=r"$\Delta R_\mathrm{free}$ vs laue", fmt="{:+.4f}")
+    t.column("r_F", label=r"$r_F$ vs truth", fmt="{:.3f}")
     write(t, "sim_mosaic_refinement",
-          "The same datsimx simulation at mosaic spread 0.10$^\\circ$ (mos010) and 0.25$^\\circ$ (mos025): "
-          "each export merged by careless (config 4, seed 1) and refined twice by phenix against one pinned "
-          "R-free set; one merging seed, so $R_\\mathrm{free}$ differences below about 0.008 are not resolved. "
-          "$\\Delta R_\\mathrm{free}$ is against that dataset's laue.integrate. $r_F$ compares merged with true structure factors "
-          "after a fitted scale and $B$. mos025's model exports average the checkpoints of epochs 39--59; "
-          "mos010's svae\\_bg, T0 and P2 exports are the last epoch.")
-    t2 = Table(only("_cchalf_in", "_cchalf_out", "_ccpred_out", "_rsplit_out", "_isigi_out"))
-    t2.column("arm", label="arm")
-    t2.column("export", label="export")
-    for k in sets:
-        t2.column(f"{k}_cchalf_in", label=rf"CC$_{{1/2}}$ inner, {lab[k]}", fmt="{:.3f}", best="max")
-        t2.column(f"{k}_cchalf_out", label=rf"CC$_{{1/2}}$ outer, {lab[k]}", fmt="{:.3f}", best="max")
-        t2.column(f"{k}_ccpred_out", label=rf"CC$_\mathrm{{pred}}$ test, outer, {lab[k]}", fmt="{:.3f}", best="max")
-        t2.column(f"{k}_rsplit_out", label=rf"$R_\mathrm{{split}}$ outer, {lab[k]}", fmt="{:.3f}", best="min")
-        t2.column(f"{k}_isigi_out", label=rf"$I/\sigma$ outer, {lab[k]}", fmt="{:.2f}")
+          "One datsimx simulation at mosaic spread 0.05, 0.10, 0.25 and 0.50$^\\circ$: each export merged by careless "
+          "(config 4, seed 1) and refined twice by phenix against one pinned R-free set; one merging seed, so "
+          "$R_\\mathrm{free}$ differences below about 0.005 (training-run spread) are not resolved. "
+          "$\\Delta R_\\mathrm{free}$ is against that dataset's laue.integrate. $r_F$ compares merged with true structure "
+          "factors after a fitted scale and $B$. Model exports average the checkpoints of epochs 39--59. Each spread "
+          "is integrated on its own laue-dials reflection list (table sim\\_laue\\_stages).")
+    t2 = Table(only("cchalf_in", "cchalf_out", "ccpred_out", "rsplit_out", "isigi_out"))
+    head(t2)
+    t2.column("cchalf_in", label=r"CC$_{1/2}$ inner", fmt="{:.3f}")
+    t2.column("cchalf_out", label=r"CC$_{1/2}$ outer", fmt="{:.3f}")
+    t2.column("ccpred_out", label=r"CC$_\mathrm{pred}$ test, outer", fmt="{:.3f}")
+    t2.column("rsplit_out", label=r"$R_\mathrm{split}$ outer", fmt="{:.3f}")
+    t2.column("isigi_out", label=r"$I/\sigma$ outer", fmt="{:.2f}")
     write(t2, "sim_mosaic_careless",
           "careless.stats of the same merges, in careless's innermost and outermost of ten resolution "
-          "shells, careless seed 1 (Pearson correlations; each statistic averaged over careless's repeat groups).")
+          "shells, careless seed 1 (Pearson correlations; each statistic averaged over careless's repeat groups). "
+          "The shells are each dataset's own, so the outer shell's resolution differs between mosaic spreads.")
 
 
 # mos025 at two shoebox sizes, from the same laue-dials reflections: (profile-fit dataset key,
