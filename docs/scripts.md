@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-356 scripts.
+357 scripts.
 
 ## Start here
 
@@ -186,6 +186,7 @@ per job, and it lives in the repo".
 | `figures/fig_sim_crps.py` | CRPS of each integrator's exported intensities against the simulation's true intensity, by true-intensity bin. |
 | `figures/fig_sim_diagnostics.py` | Integrator, merging and refinement diagnostics for the mos010 careless -> phenix arms, as large-panel PDFs. |
 | `figures/fig_sim_image.py` | Simulated Laue shots side by side: whole detector (block means) and a full-resolution crop. |
+| `figures/fig_sim_kmix_construction.py` | Step-by-step construction of one reflection's `streak_kmix_profile` profile, one panel per line of the code. |
 | `figures/fig_sim_kmix_training.py` | How a `streak_kmix_profile` run's profile moves from its initialisation over training. |
 | `figures/fig_sim_learned_spectrum.py` | Learned Wilson spectrum G(lambda) of trained runs against the simulation's spectrum and its truth table. |
 | `figures/fig_sim_merged_vs_truth.py` | Merged structure factors and careless's per-observation scale against the simulation's truth. |

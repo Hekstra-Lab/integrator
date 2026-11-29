@@ -251,6 +251,7 @@ fi
 if has simkmixtrain; then
   for ds in mos025_pc_m0_default; do
     [ -f "$DATA/kmix_training_$ds.npz" ] && step simkmixtrain "${PY[@]}" scripts/figures/fig_sim_kmix_training.py --dataset $ds
+    [ -f "$DATA/kmix_training_$ds.npz" ] && step simkmixtrain "${PY[@]}" scripts/figures/fig_sim_kmix_construction.py --dataset $ds
   done
 fi
 if has simefficiency; then
