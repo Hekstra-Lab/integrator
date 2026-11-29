@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-357 scripts.
+358 scripts.
 
 ## Start here
 
@@ -191,6 +191,7 @@ per job, and it lives in the repo".
 | `figures/fig_sim_learned_spectrum.py` | Learned Wilson spectrum G(lambda) of trained runs against the simulation's spectrum and its truth table. |
 | `figures/fig_sim_merged_vs_truth.py` | Merged structure factors and careless's per-observation scale against the simulation's truth. |
 | `figures/fig_sim_prior_check.py` | Prior checks of the Wilson intensity prior: against the simulation's true intensities, and prior-predictively. |
+| `figures/fig_sim_profile_asymmetry.py` | How asymmetric are the true spot profiles of the datsimx mosaic series along and across the streak? |
 | `figures/fig_sim_profile_compare.py` | True spot profiles beside each model's prior profile and Laplace-mode profile, and their averages by resolution. |
 | `figures/fig_sim_profile_efficiency.py` | Efficiency of each method's profile against the truth-profile fit, one column per mosaic spread. |
 | `figures/fig_sim_profile_models.py` | Spot profiles of each profile model beside the true profile, by resolution shell (rows) and model (columns). |
