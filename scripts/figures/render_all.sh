@@ -57,7 +57,7 @@ if [ ${#want[@]} -eq 0 ]; then
   if [ -n "$TEMPLATE" ]; then
     want=(ccsym pdz2 refine basis basiscmp cost)
   else
-    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simmosaiccc simwindow simwindow050)
+    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simmosaiccc simwindow simwindow050)
   fi
 fi
 has() { printf '%s\n' "${want[@]}" | grep -qx "$1"; }
@@ -248,6 +248,11 @@ if has simbias; then
 fi
 # each method's profile against the truth profile through one fit with the true background: cos^2(p, p_true)
 # (efficiency at matched expectation) and kappa, one column per mosaic spread, 41x41 dashed
+if has simkmixtrain; then
+  for ds in mos025_pc_m0_default; do
+    [ -f "$DATA/kmix_training_$ds.npz" ] && step simkmixtrain "${PY[@]}" scripts/figures/fig_sim_kmix_training.py --dataset $ds
+  done
+fi
 if has simefficiency; then
   ES=(); for t in mos005_pc_m0_default:0.05 mos010_pc_default:0.10 mos025_pc_m0_default:0.25 mos050_pc_m0_default:0.50; do
     ds=${t%%:*}; [ -f "$DATA/profile_fit_vs_truth_$ds.csv" ] || continue
