@@ -14,6 +14,9 @@ epoch -1 the initialisation:
                        along and across sds (px, before + 1/12), weights, centre
                        shift (px, along and across)
     theta0_*           the shared theta0 alone, unpacked the same way
+    mask, xyzcal,      the example reflections' shoebox masks, predicted centroids,
+    bbox_x0, bbox_y0,  window corners and wavelengths, and per run the beam centre and
+    wavelength         floor, so a figure can rebuild each profile step by step
     all_*              over every reflection of the shoebox set: quartiles of
                        a_k, c_k and w_k, and the fraction of reflections whose
                        shift is within 10 % of max_shift, along and across
@@ -76,7 +79,11 @@ def main() -> None:
                 if np.asarray(v).dtype.kind in "fiub" and np.asarray(v).shape[:1] == rid.shape}
     meta_ex = {k: v[rows] for k, v in meta_all.items()}
 
-    out = dict(refl_ids=np.asarray(ex["refl_ids"]), runs=np.array([s.split("=", 1)[0] for s in a.run]))
+    out = dict(refl_ids=np.asarray(ex["refl_ids"]), runs=np.array([s.split("=", 1)[0] for s in a.run]),
+               mask=mask_ex.numpy().reshape(len(rows), side, side),
+               xyzcal=np.stack([meta_ex["xyzcal.px.0"].numpy(), meta_ex["xyzcal.px.1"].numpy()], -1),
+               bbox_x0=meta_ex["bbox.0"].numpy(), bbox_y0=meta_ex["bbox.2"].numpy(),
+               wavelength=meta_ex["wavelength"].numpy())
     for spec in a.run:
         name, run_dir = spec.split("=", 1)
         run_dir = Path(run_dir)
@@ -111,6 +118,8 @@ def main() -> None:
         out[f"{name}_epochs"] = np.array(epochs)
         out[f"{name}_max_shift"] = np.array(qp.max_shift)
         out[f"{name}_cap"] = np.array(qp.cap)
+        out[f"{name}_floor"] = np.array(qp.base_floor / (side * side))
+        out[f"{name}_beam_center"] = np.array(qp.beam_center)
         for k, v in acc.items():
             out[f"{name}_{k}"] = np.stack(v)
     a.out.parent.mkdir(parents=True, exist_ok=True)
