@@ -332,6 +332,15 @@ Median $\cos^2(p, p_\mathrm{true})$, mean of the bins $I_\mathrm{true} \in [3, 1
 laue.integrate's `integrated.mtz` and the `rb` and `posterior` exports of every arm go through the same chain as dataset `<row>_pc[_m0]_default[41]`.
 Collected by `collect_downstream.py` into `docs/figures/data/sim_downstream_<tag>/`; tables `docs/tables/sim_mosaic_refinement` and `sim_mosaic_careless` (`make_tables.py --only sim`).
 
+### Outliers shared by every method
+
+The per-bin standard deviations of $\hat I - I_\mathrm{true}$ in `sim_truth_scores_*` are set by a few reflections that every method, laue.integrate included, measures far from the truth.
+The largest at every mosaic spread is shot 13, $(0\,0\,22)$: laue-dials predicts it at (2400.5, 2648.1), where the truth puts $I_\mathrm{true}$ = 0.01, 4.7 and 57.8 photons (mos005, mos010, mos025), while $(0\,0\,24)$ of the same axial row, 39,198 photons in mos010, is centred 16.5 px away inside the same 25 × 25 window (noiseless window total 11,257 photons, of which 11,247 are labelled $(0\,0\,24)$).
+Every export reports 27,000 (laue) to 40,000 photons for $(0\,0\,22)$; $(0\,0\,24)$ is not on the shot's reflection list.
+Shot 16, $(0\,0\,14)$, is the second such case (15,000-19,500 photons against $I_\mathrm{true}$ 94-551).
+The reflection lands in a different $I_\mathrm{true}$ bin in each row, which is the 3-10 photon spike of mos010 (sd 449 with it, 24 without the five largest $|\hat I - I_\mathrm{true}|$, for B1) and the 30-100 photon spike of mos025.
+It comes from the shared reflection list, so comparisons between methods within a row are unaffected in sign; the sd rows of `sim_truth_bias_mosaic` should be read with it in mind, or replaced by a robust spread.
+
 ### What the series does not yet carry
 
 - One careless merging seed per arm; arm-to-arm R-free differences under about 0.008 are not resolved by it.
