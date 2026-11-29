@@ -256,6 +256,9 @@ if has simkmixtrain; then
 fi
 if has simasym && [ -f "$DATA/profile_compare_mos025_pc_m0_default.npz" ]; then
   step simasym "${PY[@]}" scripts/figures/fig_sim_profile_asymmetry.py
+  AS=(); for t in mos005_pc_m0_default41:0.05 mos010_pc_default41:0.10 mos025_pc_m0_default41:0.25 mos050_pc_m0_default41:0.50; do
+    f="$DATA/profile_sample_full_${t%%:*}.npz"; [ -f "$f" ] && AS+=(--set "mosaic ${t#*:}°=$f"); done
+  [ ${#AS[@]} -gt 0 ] && step simasym "${PY[@]}" scripts/figures/fig_sim_profile_asymmetry.py "${AS[@]}" --out sim_profile_asymmetry_41
 fi
 if has simefficiency; then
   ES=(); for t in mos005_pc_m0_default:0.05 mos010_pc_default:0.10 mos025_pc_m0_default:0.25 mos050_pc_m0_default:0.50; do

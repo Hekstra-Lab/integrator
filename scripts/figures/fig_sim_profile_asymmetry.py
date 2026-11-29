@@ -23,6 +23,13 @@ low-order asymmetry. The true mean wavelength of each reflection comes from
 `sim_truth_joined_<tag>_pc.csv.gz`, matched on (I_true, d); reflections with no
 unique match are left out of the wavelength panel only.
 
+    edge       the profile's mass in the outer 2-px frame of the window, which marks a
+               streak the window cuts off; statistics are also printed for edge <= --max-edge
+
+With --set LABEL=NPZ (a dump_profile_truth_examples.py --sample npz carrying
+`lam_mean` and `phi`, e.g. the 41 x 41 windows over the whole spectrum) those
+sets are drawn in place of the 25 x 25 ones.
+
 Figure `sim_profile_asymmetry`: rows are the four mosaic spreads; columns the
 distribution of skew_u and skew_v (blurred), the median and quartiles of skew_u
 against wavelength, the distribution of the ceiling raw and blurred, and the six
@@ -79,19 +86,24 @@ def measure(p: np.ndarray, phi: float) -> dict:
     ee = (Q + Qu + Qv + Q[::-1, ::-1]) / 4
     out["ceiling"] = float((ee ** 2).sum()) / E
     out["odd_u"] = float(((Q - Qu) ** 2).sum()) / (4 * E)
+    inner = np.zeros_like(p, dtype=bool)
+    inner[2:-2, 2:-2] = True
+    out["edge"] = float(p[~inner].sum())
     return out
 
 
-def table(ds: str, tag: str, data: Path) -> tuple[pl.DataFrame, np.ndarray]:
-    z = np.load(data / f"profile_compare_{ds}.npz", allow_pickle=True)
+def table(npz: Path, joined: Path | None) -> tuple[pl.DataFrame, np.ndarray]:
+    z = np.load(npz, allow_pickle=True)
     rows = []
     for p, phi, it, d in zip(z["true_profile"], z["phi"], z["i_true"], z["d"]):
         raw = measure(p, float(phi))
         blur = measure(gaussian_filter(np.asarray(p, float), 1.0), float(phi))
         rows.append({"i_true": float(it), "d": float(d), **raw, **{f"{k}_blur": v for k, v in blur.items()}})
     t = pl.DataFrame(rows).with_columns(it=pl.col("i_true").round(4), dd=pl.col("d").round(4))
-    f = data / f"sim_truth_joined_{tag}_pc.csv.gz"
-    if f.is_file():
+    f = joined
+    if "lam_mean" in z.files:  # the dumper's own true wavelengths, for every pick
+        t = t.with_columns(lam_mean=pl.Series(np.asarray(z["lam_mean"], float)))
+    elif f is not None and f.is_file():
         j = pl.read_csv(f, infer_schema_length=None, columns=["method", "i_true", "d", "lam_mean"])
         j = (j.filter(pl.col("method") == j["method"][0])
              .select(pl.col("i_true").round(4).alias("it"), pl.col("d").round(4).alias("dd"), "lam_mean")
@@ -106,12 +118,20 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--out", default="sim_profile_asymmetry")
+    ap.add_argument("--set", action="append", default=None,
+                    help="LABEL=NPZ (true_profile, phi, i_true, d, optionally lam_mean); default the 25x25 profile_compare sets")
+    ap.add_argument("--max-edge", type=float, default=0.01,
+                    help="also report the profiles with at most this mass fraction in the outer 2-px frame")
     a = ap.parse_args()
     figstyle.use()
     cm = figstyle.cmap()
     col = figstyle.categorical(4)
     ink = figstyle.roles()["ink"]
-    sets = [(lab, *table(ds, tag, a.data)) for lab, ds, tag in SETS if (a.data / f"profile_compare_{ds}.npz").is_file()]
+    if a.set:
+        sets = [(lab, *table(Path(path), None)) for lab, path in (x.split("=", 1) for x in a.set)]
+    else:
+        sets = [(lab, *table(a.data / f"profile_compare_{ds}.npz", a.data / f"sim_truth_joined_{tag}_pc.csv.gz"))
+                for lab, ds, tag in SETS if (a.data / f"profile_compare_{ds}.npz").is_file()]
     fig = plt.figure(figsize=figstyle.figsize("full", aspect=0.32 * len(sets) + 0.1), layout="constrained")
     sub = fig.subfigures(len(sets), 1)
     for (lab, t, prof), sf in zip(sets, np.atleast_1d(sub)):
@@ -121,6 +141,10 @@ def main() -> None:
               f"skew_u_blur > 0 in {(t['skew_u_blur'] > 0).mean():.2f}; ceiling median raw {t['ceiling'].median():.3f}, "
               f"blurred {t['ceiling_blur'].median():.3f}, 10th pct blurred {t['ceiling_blur'].quantile(0.1):.3f}; "
               f"odd_u median blurred {t['odd_u_blur'].median():.4f}")
+        c = t.filter(pl.col("edge") <= a.max_edge)
+        print(f"    edge mass <= {a.max_edge}: n {c.height} ({c.height / t.height:.2f}); median |skew_u| blurred "
+              f"{c['skew_u_blur'].abs().median():.3f}; ceiling median raw {c['ceiling'].median():.3f}, blurred "
+              f"{c['ceiling_blur'].median():.3f}, 10th pct blurred {c['ceiling_blur'].quantile(0.1):.3f}")
         bins = np.linspace(-1.5, 1.5, 41)
         ax[0].hist(t["skew_u_blur"].to_numpy(), bins=bins, color=col[0], alpha=0.6, label="along u")
         ax[0].hist(t["skew_v_blur"].to_numpy(), bins=bins, color=col[1], alpha=0.6, label="across v")
