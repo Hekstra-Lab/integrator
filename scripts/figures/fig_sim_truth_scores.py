@@ -143,19 +143,39 @@ TAG = ""
 
 M_PANELS = (("median $(\\hat I - I_\\mathrm{true}) / I_\\mathrm{true}$", 0.0),
             ("sd $(\\hat I - I_\\mathrm{true}) / I_\\mathrm{true}$", None))
+M_IQR_LABEL = "IQR$/1.349$ of $(\\hat I - I_\\mathrm{true}) / I_\\mathrm{true}$"
+# score_against_truth.py EDGES, so --spread iqr bins exactly as the scores tables do
+EDGES = (0, 1, 3, 10, 30, 100, 300, 1000, 3000, 1e9)
 
 
-def mosaic(specs, methods, out) -> None:
+def bins_from_joined(path) -> pl.DataFrame:
+    """The scores-table columns `mosaic` draws, recomputed from a joined table
+    (score_against_truth.py --joined-out) over its in-domain rows, with the
+    interquartile range / 1.349 of I_hat - I_true in place of its sd."""
+    j = pl.read_csv(path, infer_schema_length=None).filter(pl.col("in_domain"))
+    k = np.searchsorted(np.asarray(EDGES, float), j["i_true"].to_numpy(), side="right") - 1
+    j = j.with_columns(dev=pl.col("I") - pl.col("i_true"),
+                       i_true_lo=pl.Series(np.asarray(EDGES, float)[k]).cast(pl.Int64),
+                       i_true_hi=pl.Series(np.asarray(EDGES, float)[np.minimum(k + 1, len(EDGES) - 1)]))
+    g = j.group_by("method", "i_true_lo", "i_true_hi").agg(
+        pl.len().alias("n"), pl.col("i_true").median().alias("i_true_median"), pl.col("dev").median().alias("dev_median"),
+        ((pl.col("dev").quantile(0.75) - pl.col("dev").quantile(0.25)) / 1.349).alias("dev_sd"))
+    return g.filter(pl.col("n") >= 10)
+
+
+def mosaic(specs, methods, out, spread="sd") -> None:
     """One column per dataset (LABEL=SCORES_CSV), shared axes: the median of
     $\\hat I - I_\\mathrm{true}$ and its sd, each divided by the bin's median
     $I_\\mathrm{true}$, against that median; bins with $I_\\mathrm{true} < 1$ left out. The bias axis is
-    linear within $\\pm 1$ and logarithmic beyond, so a faint-end excess does not flatten the rest."""
+    linear within $\\pm 1$ and logarithmic beyond, so a faint-end excess does not flatten the rest.
+    With spread="iqr" each spec is LABEL=JOINED_CSV and the second row is the interquartile range / 1.349
+    (`bins_from_joined`), which a handful of reflections every method misses cannot set."""
     import arms
 
     sets = []
     for spec in specs:
         label, path = spec.split("=", 1)
-        df = pl.read_csv(path, infer_schema_length=None).filter(
+        df = (bins_from_joined(path) if spread == "iqr" else pl.read_csv(path, infer_schema_length=None)).filter(
             (pl.col("i_true_hi") != float("inf")) & (pl.col("i_true_lo") >= 1))
         if methods:
             df = df.filter(pl.col("method").is_in(methods))
@@ -188,7 +208,7 @@ def mosaic(specs, methods, out) -> None:
         axes[1][j].set_yscale("log")
     fig.supxlabel("median $I_\\mathrm{true}$ of the bin (photons)", fontsize=7)
     for i, (ylabel, _) in enumerate(M_PANELS):
-        axes[i][0].set_ylabel(ylabel, fontsize=6)
+        axes[i][0].set_ylabel(M_IQR_LABEL if (i == 1 and spread == "iqr") else ylabel, fontsize=6)
     handles, labels = axes[0][0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="outside upper center", ncol=min(len(labels), 6), fontsize=5, frameon=False)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -209,12 +229,14 @@ def main() -> None:
                          "per bin of truth intensity, on shared axes; figure --out")
     ap.add_argument("--methods", default="", help="--mosaic: comma-separated methods, in legend order")
     ap.add_argument("--out", default="sim_truth_scores_mosaic", help="--mosaic: output name")
+    ap.add_argument("--spread", choices=("sd", "iqr"), default="sd",
+                    help="--mosaic: sd from SCORES_CSV (default), or iqr, with each table a joined CSV")
     a = ap.parse_args()
     global TAG
     TAG = f"_{a.tag}" if a.tag else ""
     if a.mosaic:
         figstyle.use()
-        mosaic(a.mosaic, [m for m in a.methods.split(",") if m], a.out + TAG)
+        mosaic(a.mosaic, [m for m in a.methods.split(",") if m], a.out + TAG, spread=a.spread)
         return
     if a.by_d is not None:
         figstyle.use()

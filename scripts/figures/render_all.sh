@@ -239,6 +239,10 @@ if has simbias; then
   [ ${#MT[@]} -gt 0 ] && step simbias "${PY[@]}" scripts/figures/fig_sim_truth_scores.py --mosaic "${MT[@]}" --methods $BM --out sim_truth_bias_mosaic
   [ ${#MT[@]} -gt 0 ] && step simbias "${PY[@]}" scripts/figures/fig_sim_truth_scores.py --mosaic "${MT[@]}" \
     --methods laue_integrate,svae_bg_posterior,t0_posterior,p2_posterior,b1_posterior,geom_both_posterior --out sim_truth_bias_mosaic_posterior
+  # the same with the interquartile range / 1.349 in place of the sd, from the joined tables: a few reflections every
+  # method misses (shot 13 (0 0 22), integrated with (0 0 24) in its window) set the sd of whichever bin they land in
+  MJ=(); for t in mos005:0.05 mos010_default:0.10 mos025:0.25 mos050:0.50; do f="$DATA/sim_truth_joined_${t%%:*}_pc.csv.gz"; [ -f "$f" ] && MJ+=("mosaic ${t#*:}°=$f"); done
+  [ ${#MJ[@]} -gt 0 ] && step simbias "${PY[@]}" scripts/figures/fig_sim_truth_scores.py --mosaic "${MJ[@]}" --spread iqr --methods $BM --out sim_truth_bias_mosaic_iqr
   WT=(); for t in mos010_default:0.10 mos025:0.25 mos050:0.50; do for w in "":25x25 _41:41x41; do f="$DATA/sim_truth_scores_${t%%:*}${w%%:*}_pc.csv"; [ -f "$f" ] && WT+=("${t#*:}°, ${w#*:}=$f"); done; done
   [ ${#WT[@]} -gt 0 ] && step simbias "${PY[@]}" scripts/figures/fig_sim_truth_scores.py --mosaic "${WT[@]}" --methods $BM --out sim_truth_bias_window
 fi
