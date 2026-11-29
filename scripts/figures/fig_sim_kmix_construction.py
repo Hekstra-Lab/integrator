@@ -47,10 +47,15 @@ OUT = ROOT / "docs" / "figures" / "sim"
 erf = np.vectorize(math.erf)
 
 
-def rebuild(k, run: str, e: int, r: int) -> dict:
-    """Every intermediate of the profile of reflection r at checkpoint index e, as the model computes it."""
+def rebuild(k, run: str, e: int, r: int, base: bool = False) -> dict:
+    """Every intermediate of the profile of reflection r at checkpoint index e, as the model computes it.
+
+    base: use theta0 alone (f(m) = 0) in place of theta0 + f(m), at the same reflection's geometry."""
     side = k["mask"].shape[-1]
-    a, c, w, sh = (np.asarray(k[f"{run}_{n}"][e, r], float) for n in ("a", "c", "w", "shift"))
+    if base:
+        a, c, w, sh = (np.asarray(k[f"{run}_theta0_{n}"][e], float) for n in ("a", "c", "w", "shift"))
+    else:
+        a, c, w, sh = (np.asarray(k[f"{run}_{n}"][e, r], float) for n in ("a", "c", "w", "shift"))
     x0, y0 = (float(v) for v in k[f"{run}_beam_center"])
     X, Y = (float(v) for v in k["xyzcal"][r])
     phi = math.atan2(Y - y0, X - x0)
@@ -108,7 +113,7 @@ def main() -> None:
     ink = figstyle.roles()["ink"]
     col = figstyle.categorical(4)
     K = len(b["w"])
-    fig, axes = plt.subplots(4, 4, figsize=figstyle.figsize("full", aspect=1.12), layout="constrained")
+    fig, axes = plt.subplots(5, 4, figsize=figstyle.figsize("full", aspect=1.4), layout="constrained")
     fs, ts = 5.5, 5
     S = b["side"]
     ctr = (S - 1) / 2
@@ -237,6 +242,38 @@ def main() -> None:
               "variance 1/12, so the recorded", "spot has variance s² + 1/12", "(Sheppard's correction).",
               "Below s = 0.2 px neither form is", "exact: the spot is in one pixel."]
     tv.text(0, 1.0, "\n".join(lines), fontsize=4.4, va="top", family="monospace", color=ink, transform=tv.transAxes)
+
+    # 5: theta0 alone (f(m) = 0) against theta0 + f(m)
+    b_init = rebuild(k, a.run, 0, r, base=True)
+    b_base = rebuild(k, a.run, e, r, base=True)
+    hi5 = max(float(b_init["p"].max()), float(b_base["p"].max()), float(b["p"].max()))
+    for ax, bb, name in ((axes[4][0], b_init, "theta0 alone, initialisation\n(f(m) = 0; window grid)"),
+                         (axes[4][1], b_base, f"theta0 alone, {'init' if a.epoch < 0 else f'epoch {a.epoch + 1}'}\n(f(m) = 0)")):
+        ax.imshow(bb["p"], cmap=cm, vmin=0, vmax=hi5, interpolation="nearest")
+        bare(ax)
+        ax.set_title(name, fontsize=fs)
+    xk = np.arange(K)
+    ax = axes[4][2]
+    for vals, mk, lab in ((b_init, "s", "theta0, init"), (b_base, "o", "theta0, trained"), (b, "*", "theta0 + f(m), this reflection")):
+        ax.plot(xk - 0.15, vals["a"], mk, color=col[0], ms=3, mfc="none" if mk == "o" else col[0], label=f"a: {lab}")
+        ax.plot(xk + 0.15, vals["c"], mk, color=col[1], ms=3, mfc="none" if mk == "o" else col[1], label=f"c: {lab}")
+    ax.set_xticks(xk, [f"k = {kk}" for kk in xk])
+    ax.tick_params(labelsize=4)
+    ax.set_ylabel("sd (px)", fontsize=5)
+    ax.legend(fontsize=3.4, frameon=False)
+    ax.set_title("widths: along a (blue), across c (green)", fontsize=fs)
+    ax = axes[4][3]
+    labels = [f"$w_{kk}$" for kk in range(K)] + ["shift u", "shift v"]
+    xs = np.arange(K + 2)
+    for vals, mk, lab in ((b_init, "s", "theta0, init"), (b_base, "o", "theta0, trained"), (b, "*", "theta0 + f(m)")):
+        ax.plot(xs, np.concatenate([vals["w"], vals["shift"]]), mk, color=ink, ms=3,
+                mfc="none" if mk == "o" else ink, label=lab)
+    ax.axhline(0, color="0.7", lw=0.5)
+    ax.set_xticks(xs, labels)
+    ax.tick_params(labelsize=4)
+    ax.set_ylabel("weight / px", fontsize=5)
+    ax.legend(fontsize=3.6, frameon=False)
+    ax.set_title("weights and shared shift", fontsize=fs)
 
     fig.suptitle(f"{a.run}, {'initialisation' if a.epoch < 0 else f'epoch {a.epoch + 1}'}: profile of reflection "
                  f"{int(ex['refl_ids'][r])} ($d$ {ex['d'][r]:.2f} \\AA), built line by line", fontsize=7)
