@@ -27,6 +27,8 @@ model read):
 With --sample N, the picks are N in-domain reflections spread evenly over
 log10 i_true (0.25-decade bins from 3 to 10^4 photons) instead of --targets; the
 npz then serves `fit_profile_family.py`.
+The npz also carries each pick's true mean wavelength `lam_mean`, predicted centroid
+`xyzcal` and, when dataset.yaml gives the beam centre, its azimuth `phi` about it.
 
 With --bg-rows-out (and --bg-out), the per-reflection values behind those bins are written too.
 With --bg-out, over every in-domain reflection, each method's background is
@@ -287,6 +289,17 @@ def main() -> None:
                hkl=np.stack([H[pick], K[pick], L[pick]], 1), d=np.asarray(md["d"], float)[pick],
                counts=np.asarray(counts[np.sort(pick)])[np.argsort(np.argsort(pick))].reshape(-1, side, side))
     bb = np.stack([np.asarray(md[f"bbox.{k}"]).astype(np.int64) for k in range(4)], 1)[pick]
+    # each reflection's true mean wavelength and the azimuth of its predicted centroid about the
+    # beam centre (dataset.yaml), so a figure can work in the streak frame without the metadata
+    out["lam_mean"] = lam[pick]
+    xy = np.stack([np.asarray(md["xyzcal.px.0"], float), np.asarray(md["xyzcal.px.1"], float)], 1)[pick]
+    out["xyzcal"] = xy
+    from integrator.io import read_dataset_spec
+
+    bc = ((read_dataset_spec(a.data) or {}).get("crystal", {}) or {}).get("beam_center_px")
+    if bc is not None:
+        out["beam_center"] = np.asarray(bc, float)
+        out["phi"] = np.arctan2(xy[:, 1] - float(bc[1]), xy[:, 0] - float(bc[0]))
     os.environ.setdefault("HDF5_USE_FILE_LOCKING", "FALSE")
     truth_dir = Path(a.truth_dir)
     bragg, own, bgw = [], [], []
