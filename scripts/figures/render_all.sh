@@ -57,7 +57,7 @@ if [ ${#want[@]} -eq 0 ]; then
   if [ -n "$TEMPLATE" ]; then
     want=(ccsym pdz2 refine basis basiscmp cost)
   else
-    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simmosaiccc simwindow simwindow050)
+    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simmosaiccc simwindow simwindow050)
   fi
 fi
 has() { printf '%s\n' "${want[@]}" | grep -qx "$1"; }
@@ -241,6 +241,14 @@ if has simbias; then
     --methods laue_integrate,svae_bg_posterior,t0_posterior,p2_posterior,b1_posterior,geom_both_posterior --out sim_truth_bias_mosaic_posterior
   WT=(); for t in mos010_default:0.10 mos025:0.25 mos050:0.50; do for w in "":25x25 _41:41x41; do f="$DATA/sim_truth_scores_${t%%:*}${w%%:*}_pc.csv"; [ -f "$f" ] && WT+=("${t#*:}°, ${w#*:}=$f"); done; done
   [ ${#WT[@]} -gt 0 ] && step simbias "${PY[@]}" scripts/figures/fig_sim_truth_scores.py --mosaic "${WT[@]}" --methods $BM --out sim_truth_bias_window
+fi
+# each method's profile against the truth profile through one fit with the true background: cos^2(p, p_true)
+# (efficiency at matched expectation) and kappa, one column per mosaic spread, 41x41 dashed
+if has simefficiency; then
+  ES=(); for t in mos005_pc_m0_default:0.05 mos010_pc_default:0.10 mos025_pc_m0_default:0.25 mos050_pc_m0_default:0.50; do
+    ds=${t%%:*}; [ -f "$DATA/profile_fit_vs_truth_$ds.csv" ] || continue
+    s="mosaic ${t#*:}°=$ds"; [ -f "$DATA/profile_fit_vs_truth_${ds}41.csv" ] && s="$s:${ds}41"; ES+=(--set "$s"); done
+  [ ${#ES[@]} -gt 0 ] && step simefficiency "${PY[@]}" scripts/figures/fig_sim_profile_efficiency.py "${ES[@]}" --out sim_profile_efficiency_mosaic
 fi
 # careless.stats (every tool) and phenix's per-shell R-work / R-free, mos010 against mos025, careless seed 1:
 # per model with a line per mosaic spread (--facet method) and per mosaic spread with a line per model (--facet dataset)

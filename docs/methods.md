@@ -353,6 +353,13 @@ The truth-mask sum is **not** a precision ceiling: over 570 flat pixels it is 2.
 `scripts/simulate_laue_merging.py` is the separate small synthetic: a Laue stills dataset in the real loader's format with the truth beside it, 50k observations on 250 stills generated in 1.8 s, six epochs in under three minutes on a laptop, scored by `scripts/score_simulated_merge.py`.
 It is calibrated against `hewl_1118` on what is known and deliberately mismatched on crystal-frame absorption and tilted-plane background so that it does not flatter the model.
 
+### The datsimx mosaic series
+
+DHFR (7LVC) Laue stills simulated with datsimx at the laue-dials paper settings, 180 shots, photon-counting noise, at mosaic spreads 0.05°, 0.10°, 0.25° and 0.50° (rows `mos005`, `mos010`, `mos025`, `mos050`, identical apart from the mosaic spread).
+Reference integration: laue-dials `main` at `d57f96e`, `n_macrocycles=0` except mos010.
+Model chain: five arms (svae_bg, geom_both, T0, P2, B1) trained 60 epochs on each row's 25 × 25 shoeboxes and, for mos010, mos025 and mos050, on 41 × 41; checkpoints averaged over epochs 39–59; the `rb` export merged by careless config 4 (seed 1) and refined by phenix with pinned flags.
+Every stage, its script, its parameters and the efficiency definition are in `docs/sim_truth.md`, "Mosaic series".
+
 ## Which script ran which tool
 
 Every external tool the project drives, and the script in this repository

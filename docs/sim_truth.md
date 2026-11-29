@@ -234,3 +234,107 @@ make_sim_shoeboxes.py finalize --out shoeboxes/<...> --nproc 8
 Predicted centroids sit a median 0.50 px from the truth centroids on each axis (pixel-centre convention: DIALS index + 0.5, `truth_table.py` index), 1.1 px in radius.
 `finalize` first wrote NaN Anscombe stats, because readout noise puts some float counts below zero; `_stats_from_memmap` now clamps at zero as the data modules do (commit `702083ce`, `tests/test_shoebox_stats_negative_counts.py`).
 `PolychromaticDataModule` loads `lauemain_default`: 43,273 train, 10,818 validation, all tensors finite.
+
+## Mosaic series
+
+Four `paper_full.tsv` rows that differ only in mosaic spread: `mos005`, `mos010`, `mos025`, `mos050` (0.05°, 0.10°, 0.25°, 0.50°).
+Orientations, cell (7LVC, $P2_12_12_1$), spectrum (`e080_2.lam`), detector and the 180 shots at 1° are shared.
+Noise is photon counting in every row (`noisy_pc`: `braggaddnoise`, gain 1, readout 0, calibration 0, integer counts); mos010 was re-noised to it on 2026-11-22 and the other three were simulated with it directly on 2026-11-26.
+
+### laue-dials
+
+Upstream `main` at `d57f96e`, unpatched, through `paper_sims/sim_laue_process.sbatch` and `sim_laue_all.sbatch`.
+mos005, mos025 and mos050 run with `OPT_MACROCYCLES=0` (`laue.optimize_indexing n_macrocycles=0`) into `laue_dials_pc_m0`.
+At the default 3 macrocycles, mos025 ends with misorientation against the true crystals of median 0.41° and maximum 11.3°, with 71 images above 1°; at 0 the median is 0.0086° and the maximum 0.022°.
+mos010 keeps the default-macrocycle run in `laue_dials_pc` (median 0.0029°, maximum 0.008°), because its arms had trained on those shoeboxes before the problem was found at 0.25°.
+
+| row | misorientation after `laue.refine`, median / max | experiments | reflections integrated |
+|---|---|---|---|
+| mos005 | 0.0013° / 0.004° | 180 | 225,098 |
+| mos010 | 0.0029° / 0.008° | 180 | 162,117 |
+| mos025 | 0.0086° / 0.022° | 180 | 114,939 |
+| mos050 | 0.0169° / 0.067° | 178 | 72,448 |
+
+The count falls with mosaic spread while the simulation holds more reflections; the losses are at `optimize_indexing` and at `laue.predict`'s cutoff, stage by stage in `docs/tables/sim_laue_stages` (`scripts/sim_truth/laue_stage_counts.py`).
+Each row is integrated on its own list, so a comparison between methods within a row uses the same reflections and a comparison across rows does not.
+Whether to integrate one common list on all four rows is open.
+
+### Shoeboxes
+
+`make_sim_shoeboxes.py cut` then `finalize` on each row's `integrated.refl` and `poly_refined.expt`, as for mos010 above, at 25 × 25 and 41 × 41 px, integer counts.
+Datasets: `shoeboxes/pc_m0_default_{25,41}` for mos005, mos025 and mos050, and `shoeboxes/pc_default_{25,41}` for mos010.
+mos005 has no 41 × 41 training runs.
+
+### The five arms
+
+Configs `configs/sim_truth/<row>_<set>_<arm>.yaml`, with `<row>_<set>` one of `mos005_m0_default`, `mos010_default`, `mos010_default41`, `mos025_m0_default`, `mos025_m0_default41`, `mos050_m0_default`, `mos050_m0_default41`.
+Within an arm the configs differ only in `data_dir` and the Wilson `init_G`, `init_B` (`scripts/poly/estimate_wilson_init.py` on that shoebox set); beam centre and spectrum range are mos010's in every one.
+
+| arm | config suffix | `integrator.name` | profile (`qp.name`) | what distinguishes it |
+|---|---|---|---|---|
+| svae_bg | `svae_bg` | `svae_bg` | `learned_basis_profile` | detector-frame learned basis |
+| geom_both | `geom_both` | `svae_bg` | `geometric_basis_profile` | `local_shift` and `steer` on the learned basis |
+| T0 | `kmix_base` | `svae` | `streak_kmix_profile` | 3 Gaussian components aligned with the analytic radial direction, widths from detector geometry, `init_grid_scale` 1.0 |
+| P2 | `kmix_h128_grid05` | `svae` | `streak_kmix_profile` | T0 with `geom_hidden` 128 and `init_grid_scale` 0.5 |
+| B1 | `kmixv2_post` | `svae` | `streak_kmix_v2_profile` | T0 with `geom_hidden` 128 and an amortized per-reflection shape posterior |
+
+| shoebox set | `init_G` | `init_B` |
+|---|---|---|
+| mos005 25 × 25 | 1528.8 | 14.9 |
+| mos010 25 × 25 | 1910.4 | 19.0 |
+| mos010 41 × 41 | 2089.6 | 12.1 |
+| mos025 25 × 25 | 1749.4 | 20.4 |
+| mos025 41 × 41 | 2068.5 | 13.2 |
+| mos050 25 × 25 | 1993.9 | 26.8 |
+| mos050 41 × 41 | 2454.6 | 18.7 |
+
+The settings every arm shares and the ones that vary are read from the runs' own config logs into `docs/tables/hyperparameters_dhfr_sim_mosaic` and `docs/figures/data/hparams.csv` (`pull_figdata.sh hparams`, set `sim_mosaic`, the mos025 25 × 25 runs).
+The table's columns omit parameters that only some arms have, so the T0/P2/B1 differences above are in `hparams.csv` and the configs, not in the table.
+No setting in any arm comes from a true profile.
+
+### Training, averaging and export
+
+`scripts/poly/train.slurm` with `CONFIG=`, 60 epochs, learning rate $10^{-3}$ constant, batch 512, 50 Monte Carlo samples, one run per arm and shoebox set; training is unseeded.
+Each run is averaged over the checkpoints of epochs 39, 44, 49, 54 and 59 (`scripts/poly/average_checkpoints.py`; Wilson G and B from epoch 59) into `sim_runs_avg/<run>_avg`, and everything below reads the averaged checkpoint.
+Three exports per averaged checkpoint, by `scripts/poly/pdz2/rb_export.sbatch` with `rb_profile=mean`:
+
+- `rb`: $i_\mathrm{rb}$ and its variance, the profile fit at export; this is the export merged by careless;
+- `posterior`: the posterior mean and variance of $q(I)$;
+- `gate`: `KEYS=both`, the parquet carrying the profiles that the truth comparisons below read.
+
+The submission scripts that ran this are in the session record (`docs/state_2026-11-26.md`, with job ids); per row and set they chain train → average → exports → scoring → CRPS, the profile dumps, and careless.
+
+### Scoring against truth
+
+- `scripts/sim_truth/score_exports.sh` → `score_against_truth.py`: each export and laue.integrate's `integrated.mtz` joined to the truth per reflection, binned on the noiseless $I_\mathrm{true}$; `sim_truth_scores_<tag>_pc.csv`.
+- `crps_against_truth.py`: CRPS of each export's predictive distribution against $I_\mathrm{true}$; `sim_crps_<tag>_pc.csv`.
+- `scripts/sim_truth/laue_profiles.py`: laue.integrate's own profiles on the shoebox windows, checked against its `integrated.refl` with `--check-refl`.
+- `dump_profile_truth_examples.py --fit-out`: every method's profile $p$, laue's included, put through one estimator, the profile fit with the true background $\hat I_\mathrm{fit} = \sum p(c - b_\mathrm{true}) / \sum p^2$, beside the same fit with the truth-mask profile $p_\mathrm{true}$; `profile_fit_vs_truth_<dataset>.csv`.
+
+The efficiency figure `docs/figures/sim/sim_profile_efficiency_mosaic` (`fig_sim_profile_efficiency.py`, `render_all.sh simefficiency`) draws, per bin of $I_\mathrm{true}$, the median of $\cos^2(p, p_\mathrm{true}) = (\sum p\,p_\mathrm{true})^2 / (\sum p^2 \sum p_\mathrm{true}^2)$ and of $\kappa = \sum p\,p_\mathrm{true} / \sum p^2$.
+$\hat I_\mathrm{fit}$ has expectation $\kappa I$ plus the neighbour pickup and variance $V = \sum p^2 \lambda / (\sum p^2)^2$.
+Rescaled by $1/\kappa$ to the expectation of the truth-profile fit, and with the rate $\lambda$ equal to the background $b$ on the window, $V_\mathrm{true} / (V / \kappa^2) = \cos^2(p, p_\mathrm{true}) \le 1$.
+In that limit $V_\mathrm{true} = b / \sum p_\mathrm{true}^2$ is the Cramér–Rao bound for an unbiased estimate of $I$ with $p_\mathrm{true}$ and $b$ known, so $\cos^2$ is the fraction of that bound a profile reaches; it covers the profile only, because the fit is given the true background.
+The CSV's `efficiency_median` (median $V_\mathrm{true}/V$, without the $1/\kappa$) exceeds 1 for profiles narrower than the truth (geom_both 1.58 at 0.05°, laue.integrate 2.36 at the bright end of 0.25°), which buy the lower variance by recovering fewer photons, and is not used as an efficiency.
+
+Median $\cos^2(p, p_\mathrm{true})$, mean of the bins $I_\mathrm{true} \in [3, 10)$ and $[10, 30)$ photons, 25 × 25:
+
+| mosaic | laue.integrate | svae_bg | T0 | P2 | B1 | geom_both |
+|---|---|---|---|---|---|---|
+| 0.05° | 0.52 | 0.56 | 0.94 | 0.94 | 0.94 | 0.76 |
+| 0.10° | 0.52 | 0.50 | 0.88 | 0.88 | 0.88 | 0.76 |
+| 0.25° | 0.39 | 0.35 | 0.66 | 0.67 | 0.67 | 0.57 |
+| 0.50° | 0.28 | 0.20 | 0.49 | 0.50 | 0.50 | 0.43 |
+
+### Merging and refinement
+
+`scripts/poly/pipeline.slurm` with `PIPELINE_CFG=scripts/poly/sim_mos010_pipeline_cfg.yaml` (the file serves all four rows): careless config 4 to 1.70 Å, merging seed 1, `careless.stats`, then `phenix.refine` two passes with `sim_7lvc_refine_pass{1,2}_fixedfree.eff` and the pinned flags of `sim_7lvc_rfree.mtz`, then peaks.
+laue.integrate's `integrated.mtz` and the `rb` and `posterior` exports of every arm go through the same chain as dataset `<row>_pc[_m0]_default[41]`.
+Collected by `collect_downstream.py` into `docs/figures/data/sim_downstream_<tag>/`; tables `docs/tables/sim_mosaic_refinement` and `sim_mosaic_careless` (`make_tables.py --only sim`).
+
+### What the series does not yet carry
+
+- One careless merging seed per arm; arm-to-arm R-free differences under about 0.008 are not resolved by it.
+- One unseeded training run per arm and shoebox set; the replicate spread is about 0.005 in R-free.
+- Each row on its own reflection list (above).
+- mos010's laue-dials run differs from the other three in `n_macrocycles`.

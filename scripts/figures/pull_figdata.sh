@@ -293,15 +293,19 @@ if has hparams; then
     DATASET=dhfr_sim $P $REPO/scripts/figures/tidy_hparams.py $PJ/hp_sim \
       ${SIM_HP_ARMS:-$S/sim_runs/sim_qc $S/sim_runs/sim_qc_resp \
       $S/sim_runs/sim_qc_sigma $S/sim_runs/sim_shapelet \
-      $S/sim_runs/sim_geom_full}" || exit 1
+      $S/sim_runs/sim_geom_full}
+    DATASET=dhfr_sim_mosaic $P $REPO/scripts/figures/tidy_hparams.py $PJ/hp_sim_mosaic \
+      ${SIM_MOSAIC_HP_ARMS:-$S/sim_runs/mos025_pc_m0_default_svae_svae_bg $S/sim_runs/mos025_pc_m0_default_svae_kmix_base \
+      $S/sim_runs/mos025_pc_m0_default_svae_kmix_h128_grid05 $S/sim_runs/mos025_pc_m0_default_svae_kmixv2_post \
+      $S/sim_runs/mos025_pc_m0_default_geom_both}" || exit 1
   tmp=$(mktemp -d)
-  for set in mono 1118 pdz2 sim; do
+  for set in mono 1118 pdz2 sim sim_mosaic; do
     scp -q "cannon:$PJ/hp_$set/hparams.csv" "$tmp/h_$set.csv" 2>/dev/null
     scp -q "cannon:$PJ/hp_$set/hparam_labels.csv" "$tmp/l_$set.csv" 2>/dev/null
   done
   if [ -s "$tmp/h_mono.csv" ]; then
     head -1 "$tmp/h_mono.csv" > "$DEST/hparams.csv"
-    for set in mono 1118 pdz2 sim; do
+    for set in mono 1118 pdz2 sim sim_mosaic; do
       [ -s "$tmp/h_$set.csv" ] && tail -n +2 "$tmp/h_$set.csv" >> "$DEST/hparams.csv"
     done
     head -1 "$tmp/l_mono.csv" > "$DEST/hparam_labels.csv"
