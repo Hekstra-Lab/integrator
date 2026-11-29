@@ -1006,6 +1006,62 @@ def table_sim_mosaic() -> None:
           "The shells are each dataset's own, so the outer shell's resolution differs between mosaic spreads.")
 
 
+SIM_MOSAIC_SEED_ARMS = {"laue_integrate": ("laue.integrate", "summation / fit"), "t0_rb": ("T0", r"$i_\mathrm{rb}$")}
+
+
+def table_sim_mosaic_seeds() -> None:
+    """laue.integrate and T0 over every careless seed present: mean and sd of R-work and R-free per mosaic spread.
+
+    The seed-1 table (sim_mosaic_refinement) stays as it is; this one adds careless seeds 2 and 3
+    for the two arms that have them. The difference from laue is of the seed means, with standard
+    error sqrt(sd_T0^2 / n_T0 + sd_laue^2 / n_laue).
+    """
+    import polars as pl
+
+    rows = []
+    for k, (d, ds) in SIM_MOSAIC.items():
+        f = d / "downstream_refine.csv"
+        if not f.is_file():
+            continue
+        ref = pl.read_csv(f).filter(dataset=ds)
+        stats = {}
+        for m in SIM_MOSAIC_SEED_ARMS:
+            r = ref.filter(method=m)
+            if r.height:
+                stats[m] = (r.height, sorted(r["seed"].to_list()), float(r["r_work"].mean()),
+                            float(r["r_free"].mean()), float(r["r_free"].std()) if r.height > 1 else None)
+        for m, (arm, export) in SIM_MOSAIC_SEED_ARMS.items():
+            if m not in stats:
+                continue
+            n, seeds, rw, rf, sd = stats[m]
+            row = {"mosaic": SIM_MOSAIC_LABEL[k], "arm": arm, "export": export, "seeds": ",".join(map(str, seeds)),
+                   "r_work": rw, "r_free": rf, "r_free_sd": sd, "d_laue": None, "d_laue_se": None}
+            lau = stats.get("laue_integrate")
+            if m != "laue_integrate" and lau is not None:
+                row["d_laue"] = rf - lau[3]
+                if sd is not None and lau[4] is not None:
+                    row["d_laue_se"] = (sd ** 2 / n + lau[4] ** 2 / lau[0]) ** 0.5
+            rows.append(row)
+    if not rows:
+        return
+    t = Table(rows)
+    t.column("mosaic", label=r"mosaic ($^\circ$)")
+    t.column("arm", label="arm")
+    t.column("export", label="export")
+    t.column("seeds", label="careless seeds")
+    t.column("r_work", label=r"$R_\mathrm{work}$ mean", fmt="{:.4f}")
+    t.column("r_free", label=r"$R_\mathrm{free}$ mean", fmt="{:.4f}")
+    t.column("r_free_sd", label=r"$R_\mathrm{free}$ sd", fmt="{:.4f}")
+    t.column("d_laue", label=r"$\Delta R_\mathrm{free}$ vs laue", fmt="{:+.4f}")
+    t.column("d_laue_se", label=r"s.e.", fmt="{:.4f}")
+    write(t, "sim_mosaic_refinement_seeds",
+          "laue.integrate and T0 ($i_\\mathrm{rb}$ export) at each mosaic spread, merged by careless (config 4) "
+          "under each listed careless seed and refined twice by phenix against one pinned R-free set; mean and "
+          "sample sd over seeds. $\\Delta R_\\mathrm{free}$ is the difference of seed means, with standard error "
+          "$\\sqrt{s_\\mathrm{T0}^2/n + s_\\mathrm{laue}^2/n}$. One training run per arm, so the training-run "
+          "spread (about 0.005) is not included.")
+
+
 # mos025 at two shoebox sizes, from the same laue-dials reflections: (profile-fit dataset key,
 # score table, CRPS table) per window. Method names are the profile_fit table's; the score and
 # CRPS tables carry `<arm>_<estimator>` (score_exports.sh).
@@ -1146,6 +1202,7 @@ def main() -> int:
         table_sim_truth_scores()
         table_sim_downstream()
         table_sim_mosaic()
+        table_sim_mosaic_seeds()
         table_sim_window()
         table_sim_laue_stages()
         return 0
@@ -1165,6 +1222,7 @@ def main() -> int:
     table_sim_truth_scores()
     table_sim_downstream()
     table_sim_mosaic()
+    table_sim_mosaic_seeds()
     table_sim_window()
     table_sim_laue_stages()
     write_long_format()
