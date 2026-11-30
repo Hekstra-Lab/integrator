@@ -32,6 +32,12 @@ of each arm's `qp_mean` over every in-domain reflection beside the median
 $n_\\text{eff}$ of the truth table, which is computed over the whole detector
 rather than the window (the 25 x 25 window holds 98 % of the true photons).
 
+With --minimal, only a profiles figure `profile_truth_examples_<dataset>_minimal`:
+columns input (the counts), denoised Bragg (the true profile), laue-dials
+(laue_integrate), learned profile (svae_bg) and T0 (t0), on the same per-row
+scale as above; no text inside the panels and no suptitle, and the row label
+gives only d and I_true.
+
     uv run --with-editable /Users/luis/master/software/figtex \\
         python scripts/figures/fig_profile_truth_examples.py \\
             --data docs/figures/data/profile_truth_examples_mos010_pc_default.npz
@@ -91,6 +97,32 @@ def draw_profiles(b, arms, out: Path) -> None:
                         color=figstyle.roles()["ink"])
         axes[i][0].set_ylabel(f"$I_\\mathrm{{true}}$ {b['i_true'][i]:.0f}\n$d$ {b['d'][i]:.2f} \\AA", fontsize=5)
     fig.suptitle(f"{b['dataset']}: counts, truth and predicted profile (qp_mean)", fontsize=7)
+    for p in figstyle.save(fig, out):
+        print(p)
+    plt.close(fig)
+
+
+MINIMAL = (("laue_integrate", "laue-dials"), ("svae_bg", "learned profile"), ("t0", "T0"))
+
+
+def draw_minimal(b, out: Path) -> None:
+    """Input, true profile, laue-dials, learned profile and T0; no in-panel text."""
+    n = len(b["i_true"])
+    cols = ["input", "denoised Bragg"] + [lab for _, lab in MINIMAL]
+    fig, axes = plt.subplots(n, len(cols), squeeze=False, layout="constrained",
+                             figsize=figstyle.figsize("full", aspect=n / len(cols) * 1.05))
+    cm = figstyle.cmap()
+    for i in range(n):
+        profs = [b["true_profile"][i]] + [b[f"{a}_profile"][i] for a, _ in MINIMAL]
+        vmax = max(float(q.max()) for q in profs)
+        imgs = [(b["counts"][i], None, None)] + [(q, 0, vmax) for q in profs]
+        for j, (img, lo, hi) in enumerate(imgs):
+            ax = axes[i][j]
+            ax.imshow(img, cmap=cm, vmin=lo, vmax=hi, interpolation="nearest")
+            bare(ax)
+            if i == 0:
+                ax.set_title(cols[j], fontsize=7)
+        axes[i][0].set_ylabel(f"$d$ = {b['d'][i]:.2f} \\AA\n$I_\\mathrm{{true}}$ = {b['i_true'][i]:.0f}", fontsize=6)
     for p in figstyle.save(fig, out):
         print(p)
     plt.close(fig)
@@ -193,6 +225,8 @@ def main() -> None:
                     help="draw only these methods, in this order (default: every method in the npz)")
     ap.add_argument("--tag", default="",
                     help="appended to every output name, so a second set of arms does not replace the first")
+    ap.add_argument("--minimal", action="store_true",
+                    help="only the five-column profiles figure (input, denoised Bragg, laue-dials, learned profile, T0)")
     a = ap.parse_args()
     if not a.data:
         raise SystemExit(f"no profile_truth_examples_*.npz under {DATA}; run dump_profile_truth_examples.py")
@@ -208,6 +242,10 @@ def main() -> None:
                 raise SystemExit(f"{path}: no {missing}; it has {arms}")
             arms = a.arms
         t = f"_{a.tag}" if a.tag else ""
+        if a.minimal:
+            if all(f"{m}_profile" in b for m, _ in MINIMAL):
+                draw_minimal(b, OUT / f"profile_truth_examples_{b['dataset']}_minimal{t}")
+            continue
         draw_profiles(b, arms, OUT / f"profile_truth_examples_{b['dataset']}{t}")
         draw_gates(b, arms, OUT / f"gate_truth_examples_{b['dataset']}{t}")
         csv = path.with_name(f"profile_neff_vs_truth_{b['dataset']}.csv")
