@@ -14,6 +14,13 @@ has its own scale.
 largest 99.9th percentile among them, so their brightness can be compared (two
 runs that differ in one parameter); the default gives each its own. An npz with
 `centre_xy` (dump_image_view.py --centre) labels the crop by that pixel.
+
+--individual writes each panel's full-resolution crop to its own file,
+docs/figures/sim/patches/<out>_<panel>, on the same scales as the combined
+figure (noiseless panels shared with --shared-noiseless; noisy panels on the
+first noisy panel's 50th to 99.9th percentile), so the files of one npz compare
+directly. One npz per crop size gives the patches of each mosaic spread at
+several sizes.
 """
 
 from pathlib import Path
@@ -54,6 +61,7 @@ def main() -> None:
     ap.add_argument("--src", default=str(SRC))
     ap.add_argument("--out", default="sim_image_paper_vs_datsimx")
     ap.add_argument("--shared-noiseless", action="store_true")
+    ap.add_argument("--individual", action="store_true", help="also one file per panel crop, under sim/patches/")
     args = ap.parse_args()
     src = Path(args.src)
     if not src.exists():
@@ -91,6 +99,39 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     for p in figstyle.save(fig, OUT / args.out):
         print(p)
+    plt.close(fig)
+    if args.individual:
+        individual(z, names, crop, args)
+
+
+def individual(z, names, crop, args) -> None:
+    """Each panel's crop alone, on the scales of the combined figure."""
+    noisy = [n for n in names if str(z[f"{n}_kind"]) != "noiseless"]
+    if noisy:
+        r = z[f"{noisy[0]}_crop"]
+        lo, hi = np.percentile(r, 50), np.percentile(r, 99.9)
+    nl = [z[f"{n}_crop"] for n in names if str(z[f"{n}_kind"]) == "noiseless"]
+    shared_hi = max([np.percentile(x, 99.9) for x in nl] + [1e-6])
+    where = (f"centred on ({z['centre_xy'][0]:.0f}, {z['centre_xy'][1]:.0f}) px" if "centre_xy" in z.files
+             else "beam centre + (500, 500) px")
+    out = OUT / "patches"
+    out.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        img = z[f"{n}_crop"]
+        noiseless = str(z[f"{n}_kind"]) == "noiseless"
+        vmin, vmax = ((0.0, shared_hi if args.shared_noiseless else max(np.percentile(img, 99.9), 1e-6))
+                      if noiseless else (lo, hi))
+        fig, a = plt.subplots(figsize=figstyle.figsize("full", aspect=0.9), layout="constrained")
+        im = a.imshow(img, cmap="gray_r", vmin=vmin, vmax=vmax, interpolation="nearest")
+        a.set_xticks([])
+        a.set_yticks([])
+        a.grid(visible=False)
+        label = LABELS.get(n, LABELS.get(n.split("_")[0], n)).replace("\n", " ")
+        a.set_title(f"{label}: {crop} x {crop} px, {where}", fontsize=7)
+        fig.colorbar(im, ax=a, shrink=0.8, label="photons / px")
+        for p in figstyle.save(fig, out / f"{args.out}_{n}"):
+            print(p)
+        plt.close(fig)
 
 
 if __name__ == "__main__":
