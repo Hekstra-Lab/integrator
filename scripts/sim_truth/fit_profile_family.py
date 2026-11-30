@@ -17,6 +17,12 @@ checkpoint's metadata prior mean; the better fit is kept). Per reflection:
                                            when the counts follow p: the bias the family
                                            itself imposes on the intensity
 
+With --offsets u (or uv) each K is also fitted with every component centred its own
+offset from the shared centre along the streak (or along and across), bounded by
+--max-offset, starting from the best symmetric fit at zero offset, so it can only
+improve on it: the family a per-component comet term would add (rows `family` =
+`offsets_u` / `offsets_uv` beside `symmetric`).
+
 reported by bins of i_true and of d. A family that can represent the truth has
 KL ~ 0, neff ~ 1, kappa ~ 1.
 
@@ -26,7 +32,7 @@ f(m), sigma^2) with no data: the n_eff ratio and kappa that a reflection too
 faint to move its shape would get (profile_prior.csv). --ks "" skips the family fit.
 
 usage: python fit_profile_family.py --npz PROFILES.npz --metadata metadata.npy --config CONFIG
-           [--ckpt CKPT] [--ks 3,5,7] [--steps 400] [--prior NAME=CKPT:CONFIG ...] --out DIR
+           [--ckpt CKPT] [--ks 3,5,7] [--steps 400] [--prior NAME=CKPT:CONFIG ...] [--offsets u|uv] --out DIR
 """
 
 from __future__ import annotations
@@ -39,6 +45,44 @@ import numpy as np
 import polars as pl
 import torch
 import yaml
+
+
+def offset_profile(qp, phi, fxy, eta, off, mask, max_off):
+    """The family's profile with component k centred off_k px from the shared centre (along u, or (u, v)).
+
+    off is (B, K) for offsets along the streak or (B, K, 2) along and across; each is bounded to
+    +-max_off by a tanh. off = 0 gives `qp.profile_from_eta` exactly."""
+    u, v = qp.frame(phi, eta[..., -1], eta[..., :-1], fxy)
+    a, c, w, _ = qp.unpack(eta[..., :-1])
+    o = max_off * torch.tanh(off / max_off)
+    ou = o if o.dim() == 2 else o[..., 0]
+    ov = torch.zeros_like(ou) if o.dim() == 2 else o[..., 1]
+    e = torch.exp(-0.5 * ((u[..., None] - ou[:, None, :]) ** 2 / (a[:, None, :] ** 2 + 1 / 12)
+                          + (v[..., None] - ov[:, None, :]) ** 2 / (c[:, None, :] ** 2 + 1 / 12)))
+    e = e * mask[..., None]
+    e = e / e.sum(-2, keepdim=True).clamp_min(1e-300)
+    g = (e * w[:, None, :]).sum(-1)
+    floor = qp.base_floor / qp.decoder.weight.shape[0]
+    q = (g + floor) * mask
+    return q / q.sum(-1, keepdim=True)
+
+
+def fit_offsets(qp, md, mask, p_true, eta0, kind, steps, max_off, lr=0.05):
+    """Per-component centre offsets fitted jointly with eta, from eta0 and zero offset."""
+    phi, fxy, _ = qp.eta_prior(md, mask)
+    eta = eta0.clone().requires_grad_(True)
+    shape = (eta0.shape[0], qp.K) if kind == "u" else (eta0.shape[0], qp.K, 2)
+    off = eta0.new_zeros(shape).requires_grad_(True)
+    opt = torch.optim.Adam([eta, off], lr=lr)
+    for _ in range(steps):
+        opt.zero_grad()
+        q = offset_profile(qp, phi, fxy, eta, off, mask, max_off)
+        (-(p_true * torch.log(q.clamp_min(1e-30))).sum(-1)).sum().backward()
+        opt.step()
+    with torch.no_grad():
+        q = offset_profile(qp, phi, fxy, eta, off, mask, max_off)
+        ce = -(p_true * torch.log(q.clamp_min(1e-30))).sum(-1)
+    return q, ce
 
 
 def fit(qp, md, mask, p_true, eta0, steps, lr=0.05):
@@ -67,6 +111,9 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=400)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--prior", action="append", default=[], help="NAME=CKPT:CONFIG, a trained model's prior profile")
+    ap.add_argument("--offsets", default="none", choices=("none", "u", "uv"),
+                    help="also fit per-component centre offsets along u (or u and v), from the best symmetric fit")
+    ap.add_argument("--max-offset", type=float, default=6.0, help="bound on each component offset (px)")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
 
@@ -115,6 +162,20 @@ def main() -> None:
             for b, col, edges in (("ibin", "i_true", [10, 30, 100, 300, 1000, 3000]), ("dbin", "d", [1.8, 2.0, 2.5, 3.0, 4.0])):
                 print(dfp.with_columns(pl.col(col).cut(edges).alias(b)).group_by("prior", b).agg(
                     pl.len(), pl.col("neff_ratio").median(), pl.col("kappa").mean()).sort("prior", b))
+    def emit(K, family, q, ce):
+        kl = (ce - ent).numpy()
+        neff = (1 / (q**2).sum(-1) / n_eff_p).numpy()
+        kappa = ((q * P).sum(-1) / (q**2).sum(-1)).numpy()
+        cos2 = ((q * P).sum(-1) ** 2 / ((q**2).sum(-1) * (P**2).sum(-1))).numpy()
+        for i in range(len(rows)):
+            rows_out.append(dict(K=K, family=family, refl_ids=int(z["refl_ids"][i]), i_true=float(z["i_true"][i]),
+                                 d=float(z["d"][i]), kl=float(kl[i]), neff_ratio=float(neff[i]), kappa=float(kappa[i]),
+                                 cos2=float(cos2[i]), edge=float(edge[i])))
+        uncut = edge <= 0.01
+        print(f"K={K} {family}: median KL {np.median(kl):.4f}, median neff ratio {np.median(neff):.3f}, "
+              f"mean kappa {np.mean(kappa):.4f}, median cos2 {np.median(cos2):.3f}, median cos2 with edge <= 0.01 "
+              f"{np.median(cos2[uncut]) if uncut.any() else float('nan'):.3f} (n {int(uncut.sum())})", flush=True)
+
     for K in (int(k) for k in a.ks.split(",") if k):
         cfg = copy.deepcopy(cfg0)
         cfg["surrogates"]["qp"]["args"]["n_components"] = K
@@ -134,38 +195,33 @@ def main() -> None:
             q3.load_state_dict({k[len("surrogates.qp."):]: v for k, v in sd.items() if k.startswith("surrogates.qp.")})
             with torch.no_grad():
                 starts.append(q3.double().eta_prior(md, mask)[2])
-        best_ce, best_q = None, None
+        best_ce, best_q, best_eta = None, None, None
         for s0 in starts:
-            _, q, ce = fit(qp, md, mask, P, s0, a.steps)
+            eta_f, q, ce = fit(qp, md, mask, P, s0, a.steps)
             if best_ce is None:
-                best_ce, best_q = ce, q
+                best_ce, best_q, best_eta = ce, q, eta_f
             else:
                 better = ce < best_ce
                 best_ce = torch.where(better, ce, best_ce)
                 best_q = torch.where(better[:, None], q, best_q)
-        kl = (best_ce - ent).numpy()
-        neff = (1 / (best_q**2).sum(-1) / n_eff_p).numpy()
-        kappa = ((best_q * P).sum(-1) / (best_q**2).sum(-1)).numpy()
-        cos2 = ((best_q * P).sum(-1) ** 2 / ((best_q**2).sum(-1) * (P**2).sum(-1))).numpy()
-        for i in range(len(rows)):
-            rows_out.append(dict(K=K, refl_ids=int(z["refl_ids"][i]), i_true=float(z["i_true"][i]), d=float(z["d"][i]),
-                                 kl=float(kl[i]), neff_ratio=float(neff[i]), kappa=float(kappa[i]),
-                                 cos2=float(cos2[i]), edge=float(edge[i])))
-        print(f"K={K}: median KL {np.median(kl):.4f}, median neff ratio {np.median(neff):.3f}, "
-              f"median kappa {np.median(kappa):.4f}, mean kappa {np.mean(kappa):.4f}, median cos2 {np.median(cos2):.3f}, "
-              f"median cos2 with edge <= 0.01 {np.median(cos2[edge <= 0.01]) if (edge <= 0.01).any() else float('nan'):.3f}",
-              flush=True)
+                best_eta = torch.where(better[:, None], eta_f, best_eta)
+        fits = [("symmetric", best_q, best_ce)]
+        if a.offsets != "none":
+            q_o, ce_o = fit_offsets(qp, md, mask, P, best_eta, a.offsets, a.steps, a.max_offset)
+            fits.append((f"offsets_{a.offsets}", q_o, ce_o))
+        for family, best_q, best_ce in fits:
+            emit(K, family, best_q, best_ce)
     if not rows_out:
         return
     df = pl.DataFrame(rows_out)
     df.write_csv(a.out / "profile_family_fit.csv")
     with pl.Config(tbl_rows=60, tbl_cols=10, float_precision=4):
         b = df.with_columns(ibin=pl.col("i_true").cut([10, 30, 100, 300, 1000, 3000]))
-        print(b.group_by("K", "ibin").agg(pl.len(), pl.col("kl").median(), pl.col("neff_ratio").median(),
-                                          pl.col("kappa").mean()).sort("K", "ibin"))
+        print(b.group_by("K", "family", "ibin").agg(pl.len(), pl.col("kl").median(), pl.col("neff_ratio").median(),
+                                                    pl.col("kappa").mean()).sort("K", "family", "ibin"))
         b = df.with_columns(dbin=pl.col("d").cut([1.8, 2.0, 2.5, 3.0, 4.0]))
-        print(b.group_by("K", "dbin").agg(pl.len(), pl.col("kl").median(), pl.col("neff_ratio").median(),
-                                          pl.col("kappa").mean()).sort("K", "dbin"))
+        print(b.group_by("K", "family", "dbin").agg(pl.len(), pl.col("kl").median(), pl.col("neff_ratio").median(),
+                                                    pl.col("kappa").mean()).sort("K", "family", "dbin"))
 
 
 if __name__ == "__main__":
