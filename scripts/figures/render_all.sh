@@ -197,6 +197,11 @@ has patch && step patch "${PY[@]}" scripts/figures/fig_detector_patch.py
 # datsimx sampling check (docs/sim_truth.md)
 has simsampling && [ -f "$DATA/sim_sampling_patches.npz" ] && step simsampling "${PY[@]}" scripts/figures/fig_sim_sampling.py
 has simimage && [ -f "$DATA/sim_image_view.npz" ] && step simimage "${PY[@]}" scripts/figures/fig_sim_image.py
+# one datsimx shot at the four mosaic spreads, noiseless and photon counting, crops of 200 to 2400 px, one file per panel
+for c in 200 400 800 1600 2400; do
+  has simimage && [ -f "$DATA/sim_patch_mosaic_${c}px.npz" ] && step simimage "${PY[@]}" scripts/figures/fig_sim_image.py \
+    --src "$DATA/sim_patch_mosaic_${c}px.npz" --out sim_patch_mosaic_${c}px --shared-noiseless --individual
+done
 has simtruth && [ -f "$DATA/sim_truth_joined_mos010.csv" ] && step simtruth "${PY[@]}" scripts/figures/fig_sim_truth_scatter.py
 has simshoebox && [ -f "$DATA/shoebox_examples.npz" ] && step simshoebox "${PY[@]}" scripts/figures/fig_sim_shoeboxes.py
 # the same reflections under mosaic spread 0.10 and 0.25 (mos010, mos025)
