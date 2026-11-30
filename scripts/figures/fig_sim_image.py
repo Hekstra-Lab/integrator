@@ -20,7 +20,8 @@ docs/figures/sim/patches/<out>_<panel>, on the same scales as the combined
 figure (noiseless panels shared with --shared-noiseless; noisy panels on the
 first noisy panel's 50th to 99.9th percentile), so the files of one npz compare
 directly. One npz per crop size gives the patches of each mosaic spread at
-several sizes.
+several sizes. Each panel also gets <out>_<panel>_native.png, one image pixel per
+detector pixel on the same scale, for zooming into the large crops.
 """
 
 from pathlib import Path
@@ -132,6 +133,10 @@ def individual(z, names, crop, args) -> None:
         for p in figstyle.save(fig, out / f"{args.out}_{n}"):
             print(p)
         plt.close(fig)
+        # one image pixel per detector pixel, same scale, for zooming into large crops
+        native = out / f"{args.out}_{n}_native.png"
+        plt.imsave(native, img, cmap="gray_r", vmin=vmin, vmax=vmax)
+        print(native)
 
 
 if __name__ == "__main__":

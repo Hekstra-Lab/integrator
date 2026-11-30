@@ -198,9 +198,9 @@ has patch && step patch "${PY[@]}" scripts/figures/fig_detector_patch.py
 has simsampling && [ -f "$DATA/sim_sampling_patches.npz" ] && step simsampling "${PY[@]}" scripts/figures/fig_sim_sampling.py
 has simimage && [ -f "$DATA/sim_image_view.npz" ] && step simimage "${PY[@]}" scripts/figures/fig_sim_image.py
 # one datsimx shot at the four mosaic spreads, noiseless and photon counting, crops of 200 to 2400 px, one file per panel
-for c in 200 400 800 1600 2400; do
-  has simimage && [ -f "$DATA/sim_patch_mosaic_${c}px.npz" ] && step simimage "${PY[@]}" scripts/figures/fig_sim_image.py \
-    --src "$DATA/sim_patch_mosaic_${c}px.npz" --out sim_patch_mosaic_${c}px --shared-noiseless --individual
+for c in 200px 400px 800px 1600px 2400px 3200px_beam 4000px_beam; do
+  has simimage && [ -f "$DATA/sim_patch_mosaic_${c}.npz" ] && step simimage "${PY[@]}" scripts/figures/fig_sim_image.py \
+    --src "$DATA/sim_patch_mosaic_${c}.npz" --out sim_patch_mosaic_${c} --shared-noiseless --individual
 done
 has simtruth && [ -f "$DATA/sim_truth_joined_mos010.csv" ] && step simtruth "${PY[@]}" scripts/figures/fig_sim_truth_scatter.py
 has simshoebox && [ -f "$DATA/shoebox_examples.npz" ] && step simshoebox "${PY[@]}" scripts/figures/fig_sim_shoeboxes.py
