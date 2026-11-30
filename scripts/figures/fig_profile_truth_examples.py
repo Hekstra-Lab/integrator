@@ -34,7 +34,7 @@ rather than the window (the 25 x 25 window holds 98 % of the true photons).
 
 With --minimal, only a profiles figure `profile_truth_examples_<dataset>_minimal`:
 columns input (the counts), denoised Bragg (the true profile), laue-dials
-(laue_integrate), learned profile (svae_bg) and T0 (t0), on the same per-row
+(laue_integrate), learned profile (svae_bg) and geometry profile (t0), on the same per-row
 scale as above; no text inside the panels and no suptitle, and the row label
 gives only d and I_true.
 
@@ -102,11 +102,11 @@ def draw_profiles(b, arms, out: Path) -> None:
     plt.close(fig)
 
 
-MINIMAL = (("laue_integrate", "laue-dials"), ("svae_bg", "learned profile"), ("t0", "T0"))
+MINIMAL = (("laue_integrate", "laue-dials"), ("svae_bg", "learned profile"), ("t0", "geometry profile"))
 
 
 def draw_minimal(b, out: Path) -> None:
-    """Input, true profile, laue-dials, learned profile and T0; no in-panel text."""
+    """Input, true profile, laue-dials, learned profile and geometry profile (t0); no in-panel text."""
     n = len(b["i_true"])
     cols = ["input", "denoised Bragg"] + [lab for _, lab in MINIMAL]
     fig, axes = plt.subplots(n, len(cols), squeeze=False, layout="constrained",
@@ -226,7 +226,7 @@ def main() -> None:
     ap.add_argument("--tag", default="",
                     help="appended to every output name, so a second set of arms does not replace the first")
     ap.add_argument("--minimal", action="store_true",
-                    help="only the five-column profiles figure (input, denoised Bragg, laue-dials, learned profile, T0)")
+                    help="only the five-column profiles figure (input, denoised Bragg, laue-dials, learned profile, geometry profile)")
     a = ap.parse_args()
     if not a.data:
         raise SystemExit(f"no profile_truth_examples_*.npz under {DATA}; run dump_profile_truth_examples.py")
