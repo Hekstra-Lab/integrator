@@ -22,6 +22,10 @@ first noisy panel's 50th to 99.9th percentile), so the files of one npz compare
 directly. One npz per crop size gives the patches of each mosaic spread at
 several sizes. Each panel also gets <out>_<panel>_native.png, one image pixel per
 detector pixel on the same scale, for zooming into the large crops.
+
+--grid pc|truth writes <out>_grid_<kind>: the crops of that kind (photon counting
+or noiseless Bragg) at the four mosaic spreads in a 2 x 2 grid, each titled by its
+mosaic spread only, on one shared scale (as --individual) and one colour bar.
 """
 
 from pathlib import Path
@@ -63,6 +67,8 @@ def main() -> None:
     ap.add_argument("--out", default="sim_image_paper_vs_datsimx")
     ap.add_argument("--shared-noiseless", action="store_true")
     ap.add_argument("--individual", action="store_true", help="also one file per panel crop, under sim/patches/")
+    ap.add_argument("--grid", action="append", choices=["pc", "truth"], default=[],
+                    help="also a 2 x 2 grid of the mosaic-series crops of this kind, under sim/patches/")
     args = ap.parse_args()
     src = Path(args.src)
     if not src.exists():
@@ -103,6 +109,33 @@ def main() -> None:
     plt.close(fig)
     if args.individual:
         individual(z, names, crop, args)
+    for kind in args.grid:
+        grid(z, names, kind, args)
+
+
+def grid(z, names, kind, args) -> None:
+    """The four mosaic spreads' crops of one kind in a 2 x 2 grid, titled by the spread alone."""
+    sel = sorted(n for n in names if n.startswith("mos") and n.endswith(kind))
+    imgs = [z[f"{n}_crop"] for n in sel]
+    if kind == "truth":
+        vmin, vmax = 0.0, max([np.percentile(x, 99.9) for x in imgs] + [1e-6])
+    else:
+        vmin, vmax = np.percentile(imgs[0], 50), np.percentile(imgs[0], 99.9)
+    fig, axes = plt.subplots(2, 2, figsize=figstyle.figsize("full", aspect=0.95), layout="constrained")
+    for a, n, img in zip(axes.flat, sel, imgs):
+        im = a.imshow(img, cmap="gray_r", vmin=vmin, vmax=vmax, interpolation="nearest")
+        a.set_xticks([])
+        a.set_yticks([])
+        a.grid(visible=False)
+        a.set_title(f"{int(n[3:6]) / 100:.2f}°", fontsize=8)
+    for a in axes.flat[len(sel):]:
+        a.axis("off")
+    fig.colorbar(im, ax=axes, shrink=0.8, label="photons / px")
+    out = OUT / "patches"
+    out.mkdir(parents=True, exist_ok=True)
+    for p in figstyle.save(fig, out / f"{args.out}_grid_{kind}"):
+        print(p)
+    plt.close(fig)
 
 
 def individual(z, names, crop, args) -> None:

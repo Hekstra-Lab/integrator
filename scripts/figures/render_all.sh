@@ -200,7 +200,7 @@ has simimage && [ -f "$DATA/sim_image_view.npz" ] && step simimage "${PY[@]}" sc
 # one datsimx shot at the four mosaic spreads, noiseless and photon counting, crops of 200 to 2400 px, one file per panel
 for c in 200px 400px 800px 1600px 2400px 3200px_beam 4000px_beam; do
   has simimage && [ -f "$DATA/sim_patch_mosaic_${c}.npz" ] && step simimage "${PY[@]}" scripts/figures/fig_sim_image.py \
-    --src "$DATA/sim_patch_mosaic_${c}.npz" --out sim_patch_mosaic_${c} --shared-noiseless --individual
+    --src "$DATA/sim_patch_mosaic_${c}.npz" --out sim_patch_mosaic_${c} --shared-noiseless --individual --grid pc --grid truth
 done
 has simtruth && [ -f "$DATA/sim_truth_joined_mos010.csv" ] && step simtruth "${PY[@]}" scripts/figures/fig_sim_truth_scatter.py
 has simshoebox && [ -f "$DATA/shoebox_examples.npz" ] && step simshoebox "${PY[@]}" scripts/figures/fig_sim_shoeboxes.py
