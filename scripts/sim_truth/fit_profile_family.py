@@ -10,6 +10,8 @@ checkpoint's metadata prior mean; the better fit is kept). Per reflection:
 
     KL     = sum p log(p / q)             what the family cannot represent (nats)
     neff   = n_eff(q) / n_eff(p)           n_eff = 1 / sum x^2; < 1 the best fit is narrower
+    cos2   = (sum q p)^2 / (sum q^2 sum p^2)  the profile efficiency of q against p
+    edge   = mass of p in the outer 2-px frame of the window (a streak the window cuts off)
     kappa  = sum q p / sum q^2             the expected ratio of a profile fit with profile q
                                            and the true background to the true intensity,
                                            when the counts follow p: the bias the family
@@ -80,6 +82,10 @@ def main() -> None:
     mask = torch.ones_like(P)
     ent = -(P * torch.log(P.clamp_min(1e-300))).sum(-1)
     n_eff_p = 1 / (P**2).sum(-1)
+    side = int(round(P.shape[1] ** 0.5))
+    frame = torch.ones(side, side, dtype=torch.bool)
+    frame[2:-2, 2:-2] = False
+    edge = (P * frame.reshape(-1)).sum(-1).numpy()
     cfg0 = yaml.safe_load(a.config.read_text())
     rows_out = []
     prior_rows = []
@@ -140,11 +146,15 @@ def main() -> None:
         kl = (best_ce - ent).numpy()
         neff = (1 / (best_q**2).sum(-1) / n_eff_p).numpy()
         kappa = ((best_q * P).sum(-1) / (best_q**2).sum(-1)).numpy()
+        cos2 = ((best_q * P).sum(-1) ** 2 / ((best_q**2).sum(-1) * (P**2).sum(-1))).numpy()
         for i in range(len(rows)):
             rows_out.append(dict(K=K, refl_ids=int(z["refl_ids"][i]), i_true=float(z["i_true"][i]), d=float(z["d"][i]),
-                                 kl=float(kl[i]), neff_ratio=float(neff[i]), kappa=float(kappa[i])))
+                                 kl=float(kl[i]), neff_ratio=float(neff[i]), kappa=float(kappa[i]),
+                                 cos2=float(cos2[i]), edge=float(edge[i])))
         print(f"K={K}: median KL {np.median(kl):.4f}, median neff ratio {np.median(neff):.3f}, "
-              f"median kappa {np.median(kappa):.4f}, mean kappa {np.mean(kappa):.4f}", flush=True)
+              f"median kappa {np.median(kappa):.4f}, mean kappa {np.mean(kappa):.4f}, median cos2 {np.median(cos2):.3f}, "
+              f"median cos2 with edge <= 0.01 {np.median(cos2[edge <= 0.01]) if (edge <= 0.01).any() else float('nan'):.3f}",
+              flush=True)
     if not rows_out:
         return
     df = pl.DataFrame(rows_out)
