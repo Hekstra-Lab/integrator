@@ -57,7 +57,7 @@ if [ ${#want[@]} -eq 0 ]; then
   if [ -n "$TEMPLATE" ]; then
     want=(ccsym pdz2 refine basis basiscmp cost)
   else
-    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050 simpresent)
+    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050 simpresent simcomet)
   fi
 fi
 has() { printf '%s\n' "${want[@]}" | grep -qx "$1"; }
@@ -334,6 +334,19 @@ if has simpresent; then
   [ ${#CS[@]} -gt 0 ] && step simpresent "${PY[@]}" scripts/figures/fig_careless_stats.py --data "${CS[0]}" --extra-data "${CS[@]:1}" \
     --refine-shells "${RS[@]}" --seed 1 --facet dataset --tool cchalf,ccanom,ccpred,rsplit,isigi,completeness,phenix --correlation pearson \
     --method laue_integrate,svae_bg_rb,t0_rb "${LB[@]}" --presentation --out-dir $PRES --prefix careless
+fi
+# streak_kmix_comet_profile on mos025 41x41 beside T0 and laue-dials (same reflections), under sim/comet/ and sim/
+C="$DATA/comet41"
+if has simcomet && [ -f "$C/profile_truth_examples_mos025_pc_m0_default41_comet.npz" ]; then
+  T="$DATA/profile_truth_examples_mos025_pc_m0_default41.npz"
+  step simcomet "${PY[@]}" scripts/figures/fig_profile_truth_examples.py --data "$T" --extra "$C/profile_truth_examples_mos025_pc_m0_default41_comet.npz" \
+    --minimal --minimal-arms "laue_integrate=laue-dials,svae_bg=learned profile,t0=geometry profile,comet=comet profile" --tag comet
+  step simcomet "${PY[@]}" scripts/figures/fig_profile_truth_examples.py --data "$T" --extra "$C/profile_truth_examples_mos025_pc_m0_default41_comet.npz" \
+    --minimal --minimal-arms "laue_integrate=laue-dials,t0=geometry profile,comet=comet profile" --minimal-diff "t0,comet,comet − geometry" --tag comet_diff
+  step simcomet "${PY[@]}" scripts/figures/fig_sim_profile_efficiency.py --set "mosaic 0.25°, 41×41=mos025_pc_m0_default41" \
+    --add "$C/profile_fit_vs_truth_mos025_pc_m0_default41_comet.csv" --methods laue_integrate,svae_bg,t0,b1,comet --out comet/profile_efficiency_mos025_41_comet
+  step simcomet "${PY[@]}" scripts/figures/fig_sim_truth_scatter.py --src "$DATA/sim_truth_joined_mos025_41_pc.csv.gz" --extra-src "$C/sim_truth_joined_comet.csv.gz" \
+    --psf-fraction 0 --methods laue_integrate,t0_rb,comet_rb --presentation --out-dir docs/figures/sim/comet --tag comet
 fi
 # mos050 on 25x25 against 41x41 shoeboxes, as simwindow does for mos025
 has simwindow050 && [ -f "$DATA/profile_fit_vs_truth_mos050_pc_m0_default41.csv" ] && step simwindow050 "${PY[@]}" scripts/figures/fig_sim_window_compare.py \

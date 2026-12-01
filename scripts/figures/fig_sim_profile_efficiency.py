@@ -57,6 +57,7 @@ METHODS = {
     "p2": ("P2", "p2_rb"),
     "b1": ("B1", "b1_rb"),
     "geom_both": ("geom\\_both (geometric basis)", "geom_both_rb"),
+    "comet": ("comet", "comet_rb"),
 }
 ROWS = (("c2", "median $\\cos^2(p, p_\\mathrm{true})$", 1.0, (0.0, 1.05)),
         ("kappa_median", "median $\\kappa = \\sum p\\,p_\\mathrm{true} / \\sum p^2$", 1.0, (0.3, 1.3)))
@@ -80,12 +81,24 @@ def main() -> None:
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--out", default="sim_profile_efficiency_mosaic")
     ap.add_argument("--min-itrue", type=float, default=1.0, help="leftmost I_true bin edge drawn")
+    ap.add_argument("--add", type=Path, action="append", default=[],
+                    help="a profile_fit_vs_truth csv whose methods not in a set's first dataset are added to it")
+    ap.add_argument("--methods", default=None, help="draw only these profile_fit methods, comma separated")
     a = ap.parse_args()
+    if a.methods:
+        keep = [m.strip() for m in a.methods.split(",")]
+        for m in [m for m in METHODS if m not in keep]:
+            del METHODS[m]
 
     sets = []
     for spec in a.set:
         label, rest = spec.split("=", 1)
-        sets.append((label, [load(a.data, ds, a.min_itrue) for ds in rest.split(":")]))
+        dfs = [load(a.data, ds, a.min_itrue) for ds in rest.split(":")]
+        for f in a.add:
+            more = load(f.parent, f.stem.replace("profile_fit_vs_truth_", ""), a.min_itrue)
+            more = more.filter(~pl.col("method").is_in(dfs[0]["method"].unique().to_list()))
+            dfs[0] = pl.concat([dfs[0], more], how="diagonal_relaxed").sort("lo")
+        sets.append((label, dfs))
     figstyle.use()
     colour = colours([v[1] for v in METHODS.values()])
     ink = figstyle.roles()["ink"]

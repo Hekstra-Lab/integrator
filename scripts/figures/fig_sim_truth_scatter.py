@@ -62,6 +62,8 @@ TITLES = {"laue_integrated": "laue.integrate, default prediction",
           "p2_rb": "P2, profile fit at export",
           "b1_rb": "B1, profile fit at export",
           "b1_laplace": "B1, Laplace + collapsed posterior mean",
+          "comet_rb": "comet, profile fit at export",
+          "comet_posterior": "comet, posterior mean",
           "geom_laplace": "geometric prior, collapsed posterior mean",
           "svae_rb": "svae (learned basis), profile fit at export",
           "svae_bg_rb": "svae_bg (learned basis), profile fit at export",
@@ -186,6 +188,8 @@ def main() -> None:
     ap.add_argument("--presentation", action="store_true",
                     help="panel titles from arms.PRESENTATION, no figure title")
     ap.add_argument("--out-dir", type=Path, default=OUT)
+    ap.add_argument("--extra-src", type=Path, nargs="*", default=[],
+                    help="more joined tables of the same dataset; their methods not already in --src are added")
     a = ap.parse_args()
     if a.compare is not None:
         compare(a)
@@ -196,6 +200,10 @@ def main() -> None:
         full = pl.read_parquet(a.src).filter(pl.col("in_domain"))
     else:
         full = pl.read_csv(a.src, infer_schema_length=None).filter(pl.col("in_domain"))
+        for extra in a.extra_src:
+            more = pl.read_csv(extra, infer_schema_length=None).filter(pl.col("in_domain"))
+            more = more.filter(~pl.col("method").is_in(full["method"].unique().to_list()))
+            full = pl.concat([full, more.select(full.columns)], how="vertical_relaxed")
         full = full.with_columns((pl.col("I") / pl.col("gain")).alias("i_hat"))
     figstyle.use()
     roles = figstyle.roles()

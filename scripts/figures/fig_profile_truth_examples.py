@@ -105,10 +105,14 @@ def draw_profiles(b, arms, out: Path) -> None:
 MINIMAL = (("laue_integrate", "laue-dials"), ("svae_bg", "learned profile"), ("t0", "geometry profile"))
 
 
-def draw_minimal(b, out: Path) -> None:
-    """Input, true profile, laue-dials, learned profile and geometry profile (t0); no in-panel text."""
+def draw_minimal(b, out: Path, minimal=MINIMAL, diff=None) -> None:
+    """Input, true profile, laue-dials, learned profile and geometry profile (t0); no in-panel text.
+
+    diff = (A, B, label) adds a last column, profile B minus profile A, on a diverging scale
+    symmetric about 0 per row."""
+    MINIMAL = minimal
     n = len(b["i_true"])
-    cols = ["input", "denoised Bragg"] + [lab for _, lab in MINIMAL]
+    cols = ["input", "denoised Bragg"] + [lab for _, lab in MINIMAL] + ([diff[2]] if diff else [])
     fig, axes = plt.subplots(n, len(cols), squeeze=False, layout="constrained",
                              figsize=figstyle.figsize("full", aspect=n / len(cols) * 1.05))
     cm = figstyle.cmap()
@@ -116,9 +120,14 @@ def draw_minimal(b, out: Path) -> None:
         profs = [b["true_profile"][i]] + [b[f"{a}_profile"][i] for a, _ in MINIMAL]
         vmax = max(float(q.max()) for q in profs)
         imgs = [(b["counts"][i], None, None)] + [(q, 0, vmax) for q in profs]
+        if diff:
+            dd = b[f"{diff[1]}_profile"][i] - b[f"{diff[0]}_profile"][i]
+            lim = float(np.abs(dd).max()) or 1.0
+            imgs.append((dd, -lim, lim))
         for j, (img, lo, hi) in enumerate(imgs):
             ax = axes[i][j]
-            ax.imshow(img, cmap=cm, vmin=lo, vmax=hi, interpolation="nearest")
+            ax.imshow(img, cmap=figstyle.diverging_cmap() if diff and j == len(imgs) - 1 else cm,
+                      vmin=lo, vmax=hi, interpolation="nearest")
             bare(ax)
             if i == 0:
                 ax.set_title(cols[j], fontsize=7)
@@ -225,6 +234,12 @@ def main() -> None:
                     help="draw only these methods, in this order (default: every method in the npz)")
     ap.add_argument("--tag", default="",
                     help="appended to every output name, so a second set of arms does not replace the first")
+    ap.add_argument("--extra", type=Path, nargs="*", default=[],
+                    help="more npz of the same reflections (same refl_ids); their arms not already present are added")
+    ap.add_argument("--minimal-arms", default=None,
+                    help="with --minimal: ARM=LABEL,... in place of laue-dials, learned profile, geometry profile")
+    ap.add_argument("--minimal-diff", default=None,
+                    help="with --minimal: A,B,LABEL adds a column of profile B minus profile A")
     ap.add_argument("--minimal", action="store_true",
                     help="only the five-column profiles figure (input, denoised Bragg, laue-dials, learned profile, geometry profile)")
     a = ap.parse_args()
@@ -236,6 +251,14 @@ def main() -> None:
         b = dict(np.load(path, allow_pickle=False))
         b["dataset"] = str(b["dataset"])
         arms = [str(x) for x in b["arms"]]
+        for extra in a.extra:
+            e = dict(np.load(extra, allow_pickle=False))
+            if not np.array_equal(e["refl_ids"], b["refl_ids"]):
+                raise SystemExit(f"{extra}: different reflections from {path}")
+            for arm in (str(x) for x in e["arms"]):
+                if arm not in arms:
+                    arms.append(arm)
+                    b.update({k: v for k, v in e.items() if k.startswith(f"{arm}_")})
         if a.arms:
             missing = [m for m in a.arms if m not in arms]
             if missing:
@@ -243,8 +266,10 @@ def main() -> None:
             arms = a.arms
         t = f"_{a.tag}" if a.tag else ""
         if a.minimal:
-            if all(f"{m}_profile" in b for m, _ in MINIMAL):
-                draw_minimal(b, OUT / f"profile_truth_examples_{b['dataset']}_minimal{t}")
+            mini = (tuple(tuple(x.split("=", 1)) for x in a.minimal_arms.split(",")) if a.minimal_arms else MINIMAL)
+            if all(f"{m}_profile" in b for m, _ in mini):
+                draw_minimal(b, OUT / f"profile_truth_examples_{b['dataset']}_minimal{t}", mini,
+                             tuple(a.minimal_diff.split(",", 2)) if a.minimal_diff else None)
             continue
         draw_profiles(b, arms, OUT / f"profile_truth_examples_{b['dataset']}{t}")
         draw_gates(b, arms, OUT / f"gate_truth_examples_{b['dataset']}{t}")

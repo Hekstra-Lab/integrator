@@ -113,6 +113,9 @@ PRESENTATION = {
     "svae_bg_posterior": "learned profile",
     "t0_rb": "geometry profile",
     "t0_posterior": "geometry profile",
+    "comet_rb": "comet profile",
+    "comet_posterior": "comet profile",
+    "comet": "comet profile",
 }
 PRESENTATION_METHODS = ("laue_integrate", "svae_bg_rb", "t0_rb")
 
