@@ -3,6 +3,13 @@ process, and the DIALS and phenix settings `process_single.py` reads.
 
 The settings come from the dataset's own processing config, so a run is
 scored through the chain that belongs to its dataset rather than a default.
+
+`--merged` is for a model that merges internally (`svae_merging` and its
+relatives). Its `merged.mtz` files replace DIALS's, and the phenix .eff is
+rendered with the column names the model's writer uses -- `SigI`/`SigF`, not
+DIALS's `SIGI`/`SIGF`, and phenix matches labels case-sensitively. Run it once
+per `--columns` with a separate `--out`, since a merged MTZ is refined on both
+its intensities and its amplitudes and the two must agree.
 """
 
 import argparse
@@ -22,6 +29,12 @@ logger = logging.getLogger(__name__)
 _COLUMN_SPECS = {
     "intensity": ("I(+),SIGI(+),I(-),SIGI(-)", "intensity"),
     "amplitude": ("F(+),SIGF(+),F(-),SIGF(-)", "amplitude"),
+}
+
+# the labels `merged_mtz_writer` writes, which follow careless's mixed case
+_MERGED_COLUMN_SPECS = {
+    "intensity": ("I(+),SigI(+),I(-),SigI(-)", "intensity"),
+    "amplitude": ("F(+),SigF(+),F(-),SigF(-)", "amplitude"),
 }
 
 
@@ -102,6 +115,19 @@ def parse_args():
         default=None,
         help="Explicit merged MTZ path (amplitude mode). Default: discover "
         "predictions/**/merged.mtz under the run's log dir.",
+    )
+
+    parser.add_argument(
+        "--merged",
+        action="store_true",
+        help="The model writes its own merged.mtz: score those through phenix "
+        "with the model writer's column labels, with no DIALS step.",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Where to write the config. Default <run-dir>/dials_phenix_cfg.yaml.",
     )
 
     # Dataset paths — override what's in config_copy.yaml
@@ -241,7 +267,10 @@ def main():
         fw_scale = args.columns == "intensity"
     else:
         fw_scale = args.french_wilson == "true"
-    labels, star_token = _COLUMN_SPECS[args.columns]
+    specs = _MERGED_COLUMN_SPECS if args.merged else _COLUMN_SPECS
+    labels, star_token = specs[args.columns]
+    if args.merged and not merged_mtzs:
+        raise FileNotFoundError(f"--merged, but no merged.mtz under {pred_dir}")
 
     # Load training config for dataset-specific paths
     if args.process_cfg:
@@ -258,7 +287,7 @@ def main():
     )
 
     phenix_eff = phenix_eff_template
-    if args.columns == "amplitude" or not fw_scale:
+    if args.merged or args.columns == "amplitude" or not fw_scale:
         if not merged_mtzs:
             logger.warning(
                 "columns=%s but no merged.mtz found; phenix has no amplitude "
@@ -267,7 +296,8 @@ def main():
             )
         template_text = Path(phenix_eff_template).read_text()
         rendered = render_eff(template_text, labels, star_token, fw_scale)
-        rendered_path = run_dir / f"phenix_{args.columns}.eff"
+        prefix = "phenix_merged" if args.merged else "phenix"
+        rendered_path = run_dir / f"{prefix}_{args.columns}.eff"
         rendered_path.write_text(rendered)
         phenix_eff = str(rendered_path)
         logger.info(
@@ -317,7 +347,7 @@ def main():
         french_wilson_scale=fw_scale,
     )
 
-    cfg_fname = run_dir / "dials_phenix_cfg.yaml"
+    cfg_fname = args.out or run_dir / "dials_phenix_cfg.yaml"
     cfg_fname.write_text(yaml.safe_dump(asdict(config)))
     logger.info(f"Wrote config to: {cfg_fname}")
 

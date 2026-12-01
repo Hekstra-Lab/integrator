@@ -8,6 +8,11 @@ of that .eff rather than hardcoded, because phenix 2.0 writes PANOM where
 
 Called once per file by `cannon/03_pipeline.sh`; the config comes from
 `post_config.py`.
+
+`--merged` takes the i-th of the config's `merged_mtz` instead, for a model
+that merges internally: no DIALS step, the same .eff, and the phenix output in
+`phenix_<columns>/` beside the MTZ so that the intensity and amplitude
+refinements of one file do not overwrite each other.
 """
 
 import argparse
@@ -46,6 +51,11 @@ def parse_args():
         type=int,
         help="For multi file processing; denotes the ith .refl file to process",
     )
+    parser.add_argument(
+        "--merged",
+        action="store_true",
+        help="Refine the ith merged_mtz directly, with no DIALS step",
+    )
 
     return parser.parse_args()
 
@@ -54,10 +64,12 @@ def run_phenix(
     phenix_env,
     mtz_file,
     phenix_eff,
+    phenix_dir=None,
 ):
     # Create the phenix directory first
-    paren = Path(mtz_file).parent
-    phenix_dir = paren / "phenix_out"
+    if phenix_dir is None:
+        phenix_dir = Path(mtz_file).parent / "phenix_out"
+    phenix_dir = Path(phenix_dir)
     phenix_dir.mkdir(parents=True, exist_ok=True)
 
     # Construct the phenix.refine command with proper escaping
@@ -197,6 +209,17 @@ def process_single_refl(
     print(f"Completed processing for {refl_file}")
 
 
+def process_merged_mtz(mtz_file, phenix_env, phenix_eff, columns):
+    """phenix.refine and rs.find_peaks on a merged MTZ the model wrote."""
+    print(f"Processing merged MTZ: {mtz_file} ({columns})")
+    phenix_dir = Path(mtz_file).parent / f"phenix_{columns}"
+    phenix_dir.mkdir(parents=True, exist_ok=True)
+    updated_phenix_eff = phenix_dir / "phenix_updated.eff"
+    update_phenix_eff(phenix_eff, updated_phenix_eff, mtz_file)
+    run_phenix(phenix_env, mtz_file, updated_phenix_eff, phenix_dir=phenix_dir)
+    print(f"Completed processing for {mtz_file}")
+
+
 def main():
     args = parse_args()
 
@@ -205,6 +228,18 @@ def main():
 
     config = load_config(cfg_path)
     paths = Config(**config)
+
+    if args.merged:
+        mtzs = paths.merged_mtz or []
+        if file_index >= len(mtzs):
+            raise ValueError(f"file_index out of range: file_index={file_index}")
+        process_merged_mtz(
+            mtz_file=mtzs[file_index],
+            phenix_env=paths.phenix_env,
+            phenix_eff=paths.phenix_eff,
+            columns=paths.columns,
+        )
+        return
 
     if file_index >= len(paths.refl_files):
         raise ValueError(f"file_index out of range: file_index={file_index}")

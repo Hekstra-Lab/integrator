@@ -26,6 +26,8 @@
 #                     CPU, so a trajectory is affordable here.
 #   --config FILE     training config (default configs/mono/hewl9b7c_mono.yaml)
 #   --process-cfg F   downstream DIALS/phenix config (default from env.sh)
+#   --merged          the model merges internally: score its merged.mtz
+#                     through phenix (I and F) with no DIALS step
 #   --no-preflight    skip the pre-submission validation
 #   --dry-run         print, submit nothing
 
@@ -39,6 +41,7 @@ TO=plots
 EPOCHS="${EPOCHS:-40}"
 SCORE_EPOCHS="${SCORE_EPOCHS:-every:5}"
 DRY=0
+MERGED="${MERGED:-0}"
 PREFLIGHT=1
 RUN_NAME="${RUN_NAME:-mono_hewl9b7c_$(date +%Y%m%d)}"
 
@@ -52,6 +55,7 @@ while [[ $# -gt 0 ]]; do
         --score-epochs)  SCORE_EPOCHS="$2"; shift 2;;
         --config)        CONFIG="$2"; shift 2;;
         --process-cfg)   PROCESS_CFG="$2"; shift 2;;
+        --merged)        MERGED=1; shift;;
         --no-preflight)  PREFLIGHT=0; shift;;
         --dry-run)       DRY=1; shift;;
         -h|--help)       sed -n '2,30p' "$0"; exit 0;;
@@ -105,7 +109,9 @@ submit() {  # submit <name> <dependency-or-empty> <sbatch args...>
 }
 
 # gpu_test caps a one-GPU job at under 8 cores and under ~64 GB per GPU.
-GPU_ARGS=(-p "${PARTITION:-gpu_test}" --gres=gpu:1 -t "${WALLTIME:-12:00:00}" -c 7 --mem=60G)
+# PARTITION=gpu MEM=110G for a dataset that does not fit: hewl_9b7c loads
+# ~30 GB of counts and masks as float32 before the model (see CLAUDE.md).
+GPU_ARGS=(-p "${PARTITION:-gpu_test}" --gres=gpu:1 -t "${WALLTIME:-12:00:00}" -c 7 --mem="${MEM:-60G}")
 CPU_ARGS=(-p "${CPU_PARTITION:-shared}" -t 02:00:00 -c 4 --mem=32G)
 
 dep=""
@@ -121,7 +127,7 @@ fi
 if [[ "$from_i" -le 1 && "$to_i" -ge 1 ]]; then
     jobs[pipeline]=$(submit pipeline "$dep" "${GPU_ARGS[@]}" \
         -J pipeline -o "pipeline_%j.out" -e "pipeline_%j.err" \
-        --wrap "cd $KIT_DIR && RUN_DIR=$run_dir PROCESS_CFG=$PROCESS_CFG SCORE_EPOCHS=$SCORE_EPOCHS ./03_pipeline.sh")
+        --wrap "cd $KIT_DIR && RUN_DIR=$run_dir PROCESS_CFG=$PROCESS_CFG SCORE_EPOCHS=$SCORE_EPOCHS MERGED=$MERGED ./03_pipeline.sh")
     dep="${jobs[pipeline]}"
 fi
 

@@ -78,6 +78,7 @@ from integrator.model.scaling import (
     MergingIntegrator,
     RefinementIntegrator,
     ScalingIntegrator,
+    SVAEDifferenceMergingIntegrator,
     SVAEMergingIntegrator,
     VariationalRefinementIntegrator,
 )
@@ -123,6 +124,9 @@ REGISTRY = {
         "amortized_merging": AmortizedMergingIntegrator,
         "conjugate_merging": ConjugateMergingIntegrator,
         "svae_merging": SVAEMergingIntegrator,
+        # svae_merging with the anomalous difference as an empirical-Bayes
+        # latent (amortized-merging 5aab1f0e)
+        "svae_difference_merging": SVAEDifferenceMergingIntegrator,
         "hierarchical_scaling": HierarchicalScalingIntegrator,
         "conjugate": ConjugateIntegrator,
         # the merging branch's variant, a different model that also

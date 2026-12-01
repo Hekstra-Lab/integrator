@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-358 scripts.
+359 scripts.
 
 ## Start here
 
@@ -190,6 +190,7 @@ per job, and it lives in the repo".
 | `figures/fig_sim_kmix_training.py` | How a `streak_kmix_profile` run's profile moves from its initialisation over training. |
 | `figures/fig_sim_learned_spectrum.py` | Learned Wilson spectrum G(lambda) of trained runs against the simulation's spectrum and its truth table. |
 | `figures/fig_sim_merged_vs_truth.py` | Merged structure factors and careless's per-observation scale against the simulation's truth. |
+| `figures/fig_sim_mosaic_refinement.py` | phenix R-work and R-free of the mosaic series against mosaic spread, one line per model. |
 | `figures/fig_sim_prior_check.py` | Prior checks of the Wilson intensity prior: against the simulation's true intensities, and prior-predictively. |
 | `figures/fig_sim_profile_asymmetry.py` | How asymmetric are the true spot profiles of the datsimx mosaic series along and across the streak? |
 | `figures/fig_sim_profile_compare.py` | True spot profiles beside each model's prior profile and Laplace-mode profile, and their averages by resolution. |

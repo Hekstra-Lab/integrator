@@ -327,6 +327,7 @@ def main():
                     "deepsets_merging",
                     "amortized_merging",
                     "svae_merging",
+                    "svae_difference_merging",
                     "hierarchical_svae",
                 }
                 if config["integrator"]["name"] in merging_models:

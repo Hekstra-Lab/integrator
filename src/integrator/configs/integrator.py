@@ -760,6 +760,11 @@ class IntegratorCfg:
     # I/sigma 2. 0 keeps the amortized gate alone, so existing runs are
     # unchanged.
     gate_em_iters: int = 0
+    # `svae_difference_merging` only. Initial prior sd of the anomalous
+    # fraction delta, and the EMA decay of its method-of-moments estimate.
+    # Read by no other class; the defaults are June's.
+    sigma_delta_init: float = 0.05
+    sigma_delta_ema: float = 0.99
     scale_extra_loc: list[float] | None = None
     scale_extra_scale: list[float] | None = None
     scale_spatial: bool = False
