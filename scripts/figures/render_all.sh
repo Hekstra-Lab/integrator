@@ -202,6 +202,12 @@ for c in 200px 400px 800px 1600px 2400px 3200px_beam 4000px_beam; do
   has simimage && [ -f "$DATA/sim_patch_mosaic_${c}.npz" ] && step simimage "${PY[@]}" scripts/figures/fig_sim_image.py \
     --src "$DATA/sim_patch_mosaic_${c}.npz" --out sim_patch_mosaic_${c} --shared-noiseless --individual --grid pc --grid truth
 done
+# how the data are generated: background, noiseless Bragg and photon counts of mos010 shot_1_00009, under sim/generation/
+for c in 400px 800px 1600px 4000px_beam; do f="$DATA/sim_generation_mos010_${c}.npz"
+  has simgeneration && [ -f "$f" ] && step simgeneration "${PY[@]}" scripts/figures/fig_sim_image.py --src "$f" --generation "mos010_${c%_beam}" \
+    $([ "$c" = 4000px_beam ] && echo --native-scale 1); done
+has simgeneration && [ -f "$DATA/sim_generation_mos010_400px.npz" ] && step simgeneration "${PY[@]}" scripts/figures/fig_sim_image.py \
+  --src "$DATA/sim_generation_mos010_400px.npz" --generation mos010_whole --whole
 has simtruth && [ -f "$DATA/sim_truth_joined_mos010.csv" ] && step simtruth "${PY[@]}" scripts/figures/fig_sim_truth_scatter.py
 has simshoebox && [ -f "$DATA/shoebox_examples.npz" ] && step simshoebox "${PY[@]}" scripts/figures/fig_sim_shoeboxes.py
 # the same reflections under mosaic spread 0.10 and 0.25 (mos010, mos025)
