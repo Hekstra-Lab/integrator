@@ -10,6 +10,7 @@ usage:
       --paper NAME SHOT.cbf \\
       --datsimx NAME NOISY_DIR SHOT \\
       [--truth NAME TRUTH_DIR SHOT]          # noiseless Bragg, photons
+      [--background NAME TRUTH_DIR RUN]      # the run's true background image, photons
       [--offset 500 500 --crop 400 --pool 8 --gain 0.7 --adc-paper 10 --adc-datsimx 10]
       [--centre X Y]                         # crop centred on this pixel instead
 For datsimx photon-counting noise (noisy_pc) pass --gain 1 --adc-datsimx 0: those
@@ -50,6 +51,16 @@ def load_datsimx(d, shot, gain, adc, noiseless=False):
     return ph, beam_centre(el[0].detector[0], el[0].beam)
 
 
+def load_background(d, run):
+    """`background_<run>.h5` of a datsimx truth directory (photons per pixel, one image per run)."""
+    from dxtbx.model.experiment_list import ExperimentListFactory
+
+    el = ExperimentListFactory.from_json_file(os.path.join(d, f"geom_run{run}.expt"), check_format=False)
+    with h5py.File(os.path.join(d, f"background_{run}.h5"), "r") as f:
+        x = f["background"][()].astype(np.float64)
+    return x, beam_centre(el[0].detector[0], el[0].beam)
+
+
 def views(ph, bc, offset, crop, pool, centre=None):
     ny, nx = ph.shape
     py, px = ny // pool * pool, nx // pool * pool
@@ -68,6 +79,7 @@ def main():
     ap.add_argument("--paper", nargs=2, action="append", default=[], metavar=("NAME", "CBF"))
     ap.add_argument("--datsimx", nargs=3, action="append", default=[], metavar=("NAME", "NOISY_DIR", "SHOT"))
     ap.add_argument("--truth", nargs=3, action="append", default=[], metavar=("NAME", "TRUTH_DIR", "SHOT"))
+    ap.add_argument("--background", nargs=3, action="append", default=[], metavar=("NAME", "TRUTH_DIR", "RUN"))
     ap.add_argument("--offset", nargs=2, type=float, default=[500, 500])
     ap.add_argument("--crop", type=int, default=400)
     ap.add_argument("--centre", nargs=2, type=float, default=None, metavar=("X", "Y"),
@@ -94,6 +106,12 @@ def main():
     for name, d, shot in a.truth:
         ph, bc = load_datsimx(d, shot, a.gain, 0.0, noiseless=True)
         out[f"{name}_kind"] = np.array("noiseless")
+        names.append(name)
+        out[f"{name}_pooled"], out[f"{name}_crop"], c = views(ph, bc, a.offset, a.crop, a.pool, a.centre)
+        out[f"{name}_centre"] = np.array(c)
+    for name, d, run in a.background:
+        ph, bc = load_background(d, run)
+        out[f"{name}_kind"] = np.array("background")
         names.append(name)
         out[f"{name}_pooled"], out[f"{name}_crop"], c = views(ph, bc, a.offset, a.crop, a.pool, a.centre)
         out[f"{name}_centre"] = np.array(c)
