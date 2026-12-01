@@ -14,7 +14,9 @@ while the older wandb-driven driver wrote
 the current `train` fails with `FileNotFoundError: run_metadata.yaml` or
 `KeyError: 'wandb'` even though everything they need is present. This reads
 either, preferring an explicit `run_metadata.yaml` so existing runs keep
-resolving exactly as before.
+resolving exactly as before. A run trained with wandb logging keeps its
+checkpoints under the wandb run directory instead of `<run>/files`; its
+`run_paths.yaml` records `config` and `log_dir`, and is read last.
 """
 
 from __future__ import annotations
@@ -50,6 +52,16 @@ def resolve_run(run_dir: Path | str) -> tuple[Path, Path]:
     log_dir = run_dir / "files"
     if config_path.is_file() and (log_dir / "checkpoints").is_dir():
         return config_path, log_dir
+
+    # `train` with wandb logging on: the checkpoints live under the wandb
+    # run, and run_paths.yaml records where (`config`, `log_dir`)
+    paths_path = run_dir / "run_paths.yaml"
+    if paths_path.is_file():
+        paths = yaml.safe_load(paths_path.read_text()) or {}
+        config = paths.get("config")
+        log_dir_rp = paths.get("log_dir")
+        if config and log_dir_rp and (Path(log_dir_rp) / "checkpoints").is_dir():
+            return Path(config), Path(log_dir_rp)
 
     raise FileNotFoundError(
         f"{run_dir} is not a recognizable run directory: expected either "

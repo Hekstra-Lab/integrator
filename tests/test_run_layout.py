@@ -65,6 +65,26 @@ def test_partial_metadata_falls_through(tmp_path):
     assert log_dir == tmp_path / "files"
 
 
+def test_run_paths_layout_with_wandb_logging(tmp_path):
+    """`train` with wandb on: checkpoints under the wandb run, not files/."""
+    (tmp_path / "config_log.yaml").write_text(yaml.safe_dump({"mode": "mono"}))
+    log_dir = tmp_path / "wandb_logs" / "run-xyz" / "files"
+    (log_dir / "checkpoints").mkdir(parents=True)
+    (tmp_path / "run_paths.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "config": str(tmp_path / "config_log.yaml"),
+                "log_dir": str(log_dir),
+                "predictions_dir": str(log_dir.parent / "predictions"),
+            }
+        )
+    )
+    config, resolved = resolve_run(tmp_path)
+    assert config == tmp_path / "config_log.yaml"
+    assert resolved == log_dir
+    assert resolved.parent / "predictions" == log_dir.parent / "predictions"
+
+
 def test_unrecognizable_directory_says_what_is_missing(tmp_path):
     with pytest.raises(FileNotFoundError, match="config_log.yaml"):
         resolve_run(tmp_path)
