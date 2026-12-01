@@ -36,6 +36,7 @@ PyPI's newest release is still 0.5.1 (0.6.dev0 is a 2025-02 pre-release), so "la
 | `crls` | careless 0.5.4, TensorFlow 2.18.0 | careless scaling and `careless.stats` |
 | `dials` | DIALS 3.27 | monochromatic DIALS chain |
 | `refltorch` | DIALS 3.26, torch 2.9.1+cu128 | `refltorch.mksbox-laue`, cutting shoeboxes |
+| `integrator-sfc` | `integrator-cuda-dev` cloned 2026-12-01, plus `sfcalculator-torch` 0.3.2 and `loguru` 0.7.3 installed with `pip --no-deps` | `sfc_refinement` and `variational_refinement` training (`ENV_TRAIN=integrator-sfc`); `--no-deps` because sfcalculator-torch pins gemmi 0.6.7, pandas 2.2.3 and reciprocalspaceship 1.0.3, which would downgrade the shared env |
 
 phenix: `/n/lab_storage/hekstra_lab/garden_2/phenix-2.0-5729` (phenix 2.0), named as `phenix.env` in the pipeline configs.
 

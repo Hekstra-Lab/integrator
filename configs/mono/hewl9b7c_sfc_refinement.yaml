@@ -1,0 +1,94 @@
+# sfc_refinement on hewl_9b7c.
+#
+# hewl9b7c_variational_refinement.yaml with integrator.name changed and nothing
+# else. The class generates SFcalculator's reflection list with both Friedel
+# mates (0.3.2 drops the minus half without a hand patch), raises if any
+# asu_id has no reflection, and applies the optimizer: block.
+#
+# Needs SFC_Torch, which integrator-cuda-dev does not carry: train with
+# ENV_TRAIN=integrator-sfc (docs/installations.md).
+integrator:
+  name: sfc_refinement
+  args:
+    data_dim: 3d
+    d: 3
+    h: 21
+    w: 21
+    encoder_out: 64
+    mc_samples: 100
+    predict_keys: [refl_ids, is_test, qi_mean, qi_var, qbg_mean, qbg_var, intensity.prf.value,
+      intensity.prf.variance, background.mean, d, group_label, qp_mean, qp_loc, qp_scale,
+      asu_id]
+    pdb_path: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/reference_data/shaken_9b7c.pdb
+    asu_id_to_hkl_path: asu_id_to_hkl.pt
+    dmin: 1.095
+    wavelength: 1.0375
+    anomalous: true
+    atom_lr: 0.0001
+    atom_sigma_prior: null
+    kl_atom_weight: 0.001
+    bulk_solvent: true
+    k_sol_init: 0.35
+    B_sol_init: 46.0
+    scale_degree: 12
+    scale_frame_min: -2.0
+    scale_frame_max: 1442.0
+    scale_spatial: true
+    scale_degree_radius: 5
+    scale_beam_center: [2039.525, 2194.747]
+    scale_r_max: 3035
+optimizer: {lr: 0.001, weight_decay: 0.0, decoder_weight_decay: 0.0}
+encoders:
+- name: profile_encoder
+  args:
+    data_dim: 3d
+    input_shape: [3, 21, 21]
+    encoder_out: 64
+    conv1_out_channels: 64
+    conv2_out_channels: 128
+    dropout: 0.2
+- name: intensity_encoder
+  args: {data_dim: 3d, encoder_out: 64, conv1_out_channels: 64, conv2_out_channels: 128, conv3_out_channels: 256}
+- name: intensity_encoder
+  args: {data_dim: 3d, encoder_out: 64, conv1_out_channels: 64, conv2_out_channels: 128, conv3_out_channels: 256}
+surrogates:
+  qp:
+    name: learned_basis_profile
+    args: {warmstart_basis_path: hermite_profile_basis.pt, hermite_max_order: 4, hermite_basis_sigma: 3.0,
+      hermite_sigma_z: 1.0, hermite_max_order_z: 1, input_dim: 64, output_dim: 1323, init_std: 0.5}
+  qbg:
+    name: gammaB
+    args: {in_features: 64, eps: 1.0e-06, k_min: 0.01, mu_positive_constraint: softplus}
+loss:
+  name: refinement
+  args: {lp_correction: false, mc_samples: 100, eps: 1.0e-06, n_bins: 30, profile_prior_scale: 3.0,
+    pi_weight: 0.0, pbg_weight: 1.0, pprf_weight: 1.0}
+data_loader:
+  name: rotation_data
+  args:
+    data_dir: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/pytorch_data
+    batch_size: 2048
+    val_split: 0.2
+    test_split: 0.0
+    num_workers: 8
+    include_test: true
+    subset_size: null
+    cutoff: null
+    shoebox_file_names: {data_dir: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/pytorch_data,
+      counts: counts.npy, masks: masks.npy, stats: anscombe_stats.pt, reference: metadata.pt,
+      standardized_counts: null}
+    D: 3
+    H: 21
+    W: 21
+    anscombe: true
+trainer: {max_epochs: 100, accelerator: gpu, devices: 1, logger: true, precision: '32', check_val_every_n_epoch: 5,
+  log_every_n_steps: 1, deterministic: false, enable_checkpointing: true, gradient_clip_val: 1.0,
+  gradient_clip_algorithm: norm}
+logger: {d: 3, h: 21, w: 21}
+output: {refl_file: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/pytorch_data/reflections_.refl,
+  dials_merge_html: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/reference_data/merged_reference.html,
+  phenix_refine_log: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/reference_data/refine_001.log,
+  anomalous_peaks: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/reference_data/reference_peaks.csv,
+  phenix_eff: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/reference_data/ref_phenix.eff,
+  pdb: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/reference_data/shaken_9b7c.pdb,
+  expt_file: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/dials_2026-05-14/integrated.expt}

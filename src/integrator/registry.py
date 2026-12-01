@@ -78,6 +78,7 @@ from integrator.model.scaling import (
     MergingIntegrator,
     RefinementIntegrator,
     ScalingIntegrator,
+    SFCRefinementIntegrator,
     SVAEDifferenceMergingIntegrator,
     SVAEMergingIntegrator,
     VariationalRefinementIntegrator,
@@ -135,6 +136,7 @@ REGISTRY = {
         "hierarchical_svae": HierarchicalSVAEIntegrator,
         "refinement": RefinementIntegrator,
         "variational_refinement": VariationalRefinementIntegrator,
+        "sfc_refinement": SFCRefinementIntegrator,
     },
     "surrogates": {
         # legacy per-variant names from the merging branch; the

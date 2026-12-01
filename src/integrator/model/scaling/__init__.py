@@ -14,6 +14,7 @@ from .hkl_table import HKLLookupTable
 from .merging_integrator import MergingIntegrator
 from .refinement_integrator import RefinementIntegrator
 from .scaling_integrator import ScalingIntegrator
+from .sfc_refinement import SFCRefinementIntegrator
 from .svae_integrator import SVAEIntegrator
 from .svae_difference_merging import SVAEDifferenceMergingIntegrator
 from .svae_merging import SVAEMergingIntegrator
@@ -37,5 +38,6 @@ __all__ = [
     "SVAEMergingIntegrator",
     "ScalingIntegrator",
     "SpatialChebyshevScale",
+    "SFCRefinementIntegrator",
     "VariationalRefinementIntegrator",
 ]

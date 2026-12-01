@@ -20,6 +20,7 @@
 #
 #   sbatch 02b_train_requeue.sh
 #   EPOCHS=40 sbatch 02b_train_requeue.sh
+#   EPOCHS=2 SUBSET_SIZE=50000 sbatch 02b_train_requeue.sh   # a short test run
 #
 # Submit this file directly with sbatch — it is the batch script, not a
 # wrapper, because a requeued job re-runs the script from the top.
@@ -45,6 +46,8 @@ args=(--config "$CONFIG" --run-dir "$run_dir" -v --figures)
 [[ -n "${WB_PROJECT:-}" ]] && args+=(--wb-project "$WB_PROJECT" --save-dir "$WB_SAVE_DIR")
 # the partition caps cores per GPU, so the worker count has to follow the request
 [[ -n "${NUM_WORKERS:-}" ]] && args+=(--num-workers "$NUM_WORKERS")
+# a short test run on N shoeboxes; unset trains on all of them
+[[ -n "${SUBSET_SIZE:-}" ]] && args+=(--subset-size "$SUBSET_SIZE")
 
 # A requeued job restarts this script, so pick training back up where it
 # stopped. Read the checkpoint directory out of run_paths.yaml rather than
