@@ -57,7 +57,7 @@ if [ ${#want[@]} -eq 0 ]; then
   if [ -n "$TEMPLATE" ]; then
     want=(ccsym pdz2 refine basis basiscmp cost)
   else
-    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050)
+    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050 simpresent)
   fi
 fi
 has() { printf '%s\n' "${want[@]}" | grep -qx "$1"; }
@@ -321,6 +321,19 @@ if has simmosaiccc && [ -f "$DATA/sim_downstream_mos005/downstream_careless_stat
       --method laue_integrate,svae_bg_rb,t0_rb,p2_rb,b1_rb,geom_both_rb "${LB[@]}" \
       --out-dir docs/figures/sim/mosaic --prefix sim_mosaic_all
   done
+fi
+# presentation set: laue-dials, learned profile (svae_bg) and geometry profile (t0) only, under sim/presentation/
+if has simpresent; then
+  PRES=docs/figures/sim/presentation
+  for t in mos005 mos010_default mos025 mos050; do f="$DATA/sim_truth_joined_${t}_pc.csv.gz"; [ -f "$f" ] && step simpresent "${PY[@]}" scripts/figures/fig_sim_truth_scatter.py \
+    --src "$f" --psf-fraction 0 --methods laue_integrate,svae_bg_rb,t0_rb --presentation --out-dir $PRES --tag presentation; done
+  step simpresent "${PY[@]}" scripts/figures/fig_sim_mosaic_refinement.py --presentation --out-dir $PRES --out refinement_rfree
+  CS=(); RS=(); LB=()
+  for r in "${MOSROWS[@]}"; do k=${r%%:*}; r=${r#*:}; [ -f "$DATA/sim_downstream_$k/downstream_careless_stats.csv" ] || continue
+    CS+=("$DATA/sim_downstream_$k/downstream_careless_stats.csv"); RS+=("$DATA/sim_downstream_$k/downstream_refine_shells.csv"); LB+=(--dataset-label "$r"); done
+  [ ${#CS[@]} -gt 0 ] && step simpresent "${PY[@]}" scripts/figures/fig_careless_stats.py --data "${CS[0]}" --extra-data "${CS[@]:1}" \
+    --refine-shells "${RS[@]}" --seed 1 --facet dataset --tool cchalf,ccanom,ccpred,rsplit,isigi,completeness,phenix --correlation pearson \
+    --method laue_integrate,svae_bg_rb,t0_rb "${LB[@]}" --presentation --out-dir $PRES --prefix careless
 fi
 # mos050 on 25x25 against 41x41 shoeboxes, as simwindow does for mos025
 has simwindow050 && [ -f "$DATA/profile_fit_vs_truth_mos050_pc_m0_default41.csv" ] && step simwindow050 "${PY[@]}" scripts/figures/fig_sim_window_compare.py \

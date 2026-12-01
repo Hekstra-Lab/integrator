@@ -171,6 +171,8 @@ def parse_args():
                         "per-shell R-work and R-free, added as tool `phenix` (with --tool phenix)")
     p.add_argument("--dataset-label", action="append", default=[],
                    help="with --facet: DATASET=LABEL for the legend, repeatable")
+    p.add_argument("--presentation", action="store_true",
+                   help="name the arms by arms.PRESENTATION (laue-dials, learned profile, geometry profile)")
     return p.parse_args()
 
 
@@ -742,6 +744,9 @@ def draw_overlay(df: pl.DataFrame, args) -> int:
 
 def main() -> int:
     args = parse_args()
+    if args.presentation:
+        import arms
+        arms.use_presentation_labels()
     if not args.data.is_file():
         raise SystemExit(
             f"no {args.data}; the polychromatic `stats` step writes it "

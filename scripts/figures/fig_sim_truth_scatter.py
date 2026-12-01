@@ -22,6 +22,10 @@ method in it gets a panel, in the order of `TITLES` then the file, wrapped
 at --ncols; one figure per dataset in the file. --psf-fraction 0 drops the
 PSF line, which does not apply to the photon-counting images.
 
+--methods also selects and orders the panels without --compare. --presentation
+titles each panel by its name in `arms.PRESENTATION` alone (laue-dials, learned
+profile, geometry profile) and drops the figure title.
+
     uv run --with-editable /Users/luis/master/software/figtex \\
         python scripts/figures/fig_sim_truth_scatter.py
 """
@@ -178,7 +182,10 @@ def main() -> None:
                     help="a second joined table of the same simulation (another shoebox size): one row per method, "
                          "a column per table, same axes (intensity only)")
     ap.add_argument("--labels", default="first,second", help="with --compare: column titles, comma separated")
-    ap.add_argument("--methods", default=None, help="with --compare: the methods, comma separated, in order")
+    ap.add_argument("--methods", default=None, help="the methods, comma separated, in order (default: every method)")
+    ap.add_argument("--presentation", action="store_true",
+                    help="panel titles from arms.PRESENTATION, no figure title")
+    ap.add_argument("--out-dir", type=Path, default=OUT)
     a = ap.parse_args()
     if a.compare is not None:
         compare(a)
@@ -198,6 +205,8 @@ def main() -> None:
         df = full.filter(pl.col("dataset") == dataset)
         present = df["method"].unique(maintain_order=True).to_list()
         methods = [m for m in TITLES if m in present] + [m for m in present if m not in TITLES]
+        if a.methods:
+            methods = [m.strip() for m in a.methods.split(",") if m.strip() in present]
         ncols = min(a.ncols, len(methods))
         nrows = -(-len(methods) // ncols)
         fig, axes = plt.subplots(nrows, ncols, figsize=figstyle.figsize("full", aspect=0.5 if nrows == 1 else 0.85 * nrows / ncols),
@@ -212,16 +221,21 @@ def main() -> None:
                 _noise(ax, d, roles)
             else:
                 _background(ax, d, roles)
-            ax.set_title(f"{TITLES.get(m, m)}\nn = {len(d):,}", fontsize=6)
+            if a.presentation:
+                import arms
+                ax.set_title(arms.PRESENTATION.get(m, TITLES.get(m, m)), fontsize=7)
+            else:
+                ax.set_title(f"{TITLES.get(m, m)}\nn = {len(d):,}", fontsize=6)
         for ax in axes[-1]:
             ax.set_xlabel(xl)
         # one y label for the figure: per row, the long label of each row ran
         # into the next one's at three panels per row
         fig.supylabel(yl, fontsize=7)
         axes[0, 0].legend(loc="upper left" if a.quantity != "noise" else "upper right", fontsize=6)
-        fig.suptitle(f"{dataset}: {title}", fontsize=7)
-        OUT.mkdir(parents=True, exist_ok=True)
-        for p in figstyle.save(fig, OUT / (f"{stem}_{dataset}" + (f"_{a.tag}" if a.tag else ""))):
+        if not a.presentation:
+            fig.suptitle(f"{dataset}: {title}", fontsize=7)
+        a.out_dir.mkdir(parents=True, exist_ok=True)
+        for p in figstyle.save(fig, a.out_dir / (f"{stem}_{dataset}" + (f"_{a.tag}" if a.tag else ""))):
             print(p)
         plt.close(fig)
 

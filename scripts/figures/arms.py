@@ -102,3 +102,21 @@ def colours(methods) -> dict[str, str]:
         return {m: pal[m] for m in methods}
     return dict(figstyle.arm_colors(methods))
 
+
+
+# Presentation names for the three models shown in talks: laue-dials, the
+# learned-basis profile (svae_bg) and the geometry-only profile (T0). Both
+# estimators of each trained arm get the same name; a figure draws one of them.
+PRESENTATION = {
+    "laue_integrate": "laue-dials",
+    "svae_bg_rb": "learned profile",
+    "svae_bg_posterior": "learned profile",
+    "t0_rb": "geometry profile",
+    "t0_posterior": "geometry profile",
+}
+PRESENTATION_METHODS = ("laue_integrate", "svae_bg_rb", "t0_rb")
+
+
+def use_presentation_labels() -> None:
+    """Make `label` return the presentation names for the arms in `PRESENTATION`."""
+    LABELS.update(PRESENTATION)
