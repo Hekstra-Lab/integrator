@@ -57,7 +57,7 @@ if [ ${#want[@]} -eq 0 ]; then
   if [ -n "$TEMPLATE" ]; then
     want=(ccsym pdz2 refine basis basiscmp cost)
   else
-    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050 simpresent simcomet)
+    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050 simpresent simcomet simgeneration)
   fi
 fi
 has() { printf '%s\n' "${want[@]}" | grep -qx "$1"; }

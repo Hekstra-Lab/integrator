@@ -23,6 +23,16 @@ directly. One npz per crop size gives the patches of each mosaic spread at
 several sizes. Each panel also gets <out>_<panel>_native.png, one image pixel per
 detector pixel on the same scale, for zooming into the large crops.
 
+--generation NAME, on an npz with background, noiseless and noisy panels
+(dump_image_view.py --background/--truth/--datsimx), writes to
+docs/figures/sim/generation/: NAME_panels (background, noiseless Bragg, photon
+counts, side by side) and NAME_<panel> each alone, on one shared scale (0 to the
+99.9th percentile of the photon counts) so the counts read as a Poisson draw of
+background plus Bragg (with --whole the Bragg panel has its own scale, since block
+means dilute the spots); PNGs at 600 dpi, and NAME_<panel>_native.png at one
+detector pixel per --native-scale image pixels. With --whole the pooled
+whole-detector view is drawn instead of the crop.
+
 --grid pc|truth writes <out>_grid_<kind>: the crops of that kind (photon counting
 or noiseless Bragg) at the four mosaic spreads in a 2 x 2 grid, each titled by its
 mosaic spread only, on one shared scale (as --individual) and one colour bar.
@@ -67,6 +77,9 @@ def main() -> None:
     ap.add_argument("--out", default="sim_image_paper_vs_datsimx")
     ap.add_argument("--shared-noiseless", action="store_true")
     ap.add_argument("--individual", action="store_true", help="also one file per panel crop, under sim/patches/")
+    ap.add_argument("--generation", default=None, help="NAME: background / Bragg / counts figures under sim/generation/")
+    ap.add_argument("--whole", action="store_true", help="with --generation: the pooled whole detector, not the crop")
+    ap.add_argument("--native-scale", type=int, default=4, help="with --generation: native PNG upscale factor")
     ap.add_argument("--grid", action="append", choices=["pc", "truth"], default=[],
                     help="also a 2 x 2 grid of the mosaic-series crops of this kind, under sim/patches/")
     args = ap.parse_args()
@@ -75,6 +88,10 @@ def main() -> None:
         raise SystemExit(f"{src} is missing; run dump_image_view.py on the cluster and copy it here")
     z = np.load(src)
     names = [str(n) for n in z["names"]]
+    if args.generation:
+        figstyle.use()
+        generation(z, names, args)
+        return
     pool, crop = int(z["pool"]), int(z["crop"])
     ref = names[0]
 
@@ -111,6 +128,71 @@ def main() -> None:
         individual(z, names, crop, args)
     for kind in args.grid:
         grid(z, names, kind, args)
+
+
+GEN_TITLES = {"background": "simulated background\n", "noiseless": "noiseless Bragg spots\n",
+              "noisy": "photon counts\nPoisson(background + Bragg)"}
+
+
+def generation(z, names, args) -> None:
+    """Background, noiseless Bragg and photon counts, as panels and each alone, on one scale."""
+    key = "pooled" if args.whole else "crop"
+    order = [k for k in ("background", "noiseless", "noisy")]
+    byk = {str(z[f"{n}_kind"]): n for n in names}
+    missing = [k for k in order if k not in byk]
+    if missing:
+        raise SystemExit(f"no {missing} panel; dump with --background, --truth and --datsimx")
+    imgs = {k: z[f"{byk[k]}_{key}"] for k in order}
+    vmax = float(np.percentile(imgs["noisy"], 99.9))
+    # 8 x 8 block means dilute the spots below the counts' scale, so on the whole detector
+    # the Bragg panel gets its own scale and every panel its own colour bar
+    lim = {k: vmax for k in order}
+    if args.whole:
+        lim["noiseless"] = max(float(np.percentile(imgs["noiseless"], 99.95)), 1e-6)
+    out = OUT / "generation"
+    out.mkdir(parents=True, exist_ok=True)
+    where = (f"{int(z['pool'])}x{int(z['pool'])} px means, whole detector" if args.whole
+             else f"{int(z['crop'])} x {int(z['crop'])} px")
+    fig, axes = plt.subplots(1, 3, figsize=figstyle.figsize("full", aspect=0.36), layout="constrained")
+    for a, k in zip(axes, order):
+        im = a.imshow(imgs[k], cmap="gray_r", vmin=0, vmax=lim[k], interpolation="none")
+        a.set_xticks([])
+        a.set_yticks([])
+        a.grid(visible=False)
+        a.set_title(GEN_TITLES[k], fontsize=7)
+        if args.whole:
+            fig.colorbar(im, ax=a, shrink=0.7, location="bottom", label="photons / px")
+    if not args.whole:
+        fig.colorbar(im, ax=axes, shrink=0.8, label="photons / px")
+    save_hi(fig, out / f"{args.generation}_panels")
+    for k in order:
+        fig, a = plt.subplots(figsize=figstyle.figsize("full", aspect=0.9), layout="constrained")
+        im = a.imshow(imgs[k], cmap="gray_r", vmin=0, vmax=lim[k], interpolation="none")
+        a.set_xticks([])
+        a.set_yticks([])
+        a.grid(visible=False)
+        a.set_title(GEN_TITLES[k].strip().replace("\n", ": "), fontsize=9)
+        fig.colorbar(im, ax=a, shrink=0.8, label="photons / px")
+        save_hi(fig, out / f"{args.generation}_{k}")
+        f = max(1, args.native_scale)
+        native = out / f"{args.generation}_{k}_native.png"
+        plt.imsave(native, np.kron(imgs[k], np.ones((f, f), dtype=imgs[k].dtype)), cmap="gray_r", vmin=0, vmax=lim[k])
+        print(native)
+    print(f"{where}; shared scale 0 to {vmax:.1f} photons / px")
+
+
+def save_hi(fig, path: Path, dpi: int = 600) -> None:
+    """figstyle's PDF and PNG, then the PNG again rasterised from the PDF at `dpi` (pdftoppm),
+    which keeps the document fonts that a direct Agg PNG at that resolution would lose."""
+    import shutil
+    import subprocess
+
+    for p in figstyle.save(fig, path):
+        print(p)
+    plt.close(fig)
+    pdf = path.with_suffix(".pdf")
+    if shutil.which("pdftoppm") and pdf.is_file():
+        subprocess.run(["pdftoppm", "-png", "-r", str(dpi), "-singlefile", str(pdf), str(path)], check=True)
 
 
 def grid(z, names, kind, args) -> None:
