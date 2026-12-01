@@ -13,6 +13,10 @@ wavelength axis:
 - learned G / G_true(lambda | B), each run at its own B;
 - the number of shoebox reflections per 0.002 A.
 
+With --presentation the runs are named by `arms.PRESENTATION` and coloured as
+their `_rb` arm (`svae_bg` -> learned profile, `t0` -> geometry profile), and a
+second figure `<out>_G` carries the G(lambda) panel alone.
+
     uv run --with-editable /Users/luis/master/software/figtex \\
         python scripts/figures/fig_sim_learned_spectrum.py --src DIR [--tag _t0]
 """
@@ -28,6 +32,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import polars as pl  # noqa: E402
 
+import arms  # noqa: E402
 import figstyle  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +47,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--src", type=Path, required=True)
     ap.add_argument("--tag", default="")
+    ap.add_argument("--presentation", action="store_true", help="arm names and colours of arms.PRESENTATION")
+    ap.add_argument("--out-dir", type=Path, default=OUT)
     a = ap.parse_args()
     s = pl.read_csv(a.src / "spectrum_vs_truth.csv", infer_schema_length=None)
     Bt = dict(pl.read_csv(a.src / "wilson_B.csv").select("method", "B").iter_rows())
@@ -50,7 +57,16 @@ def main() -> None:
 
     figstyle.use()
     roles = figstyle.roles()
-    col = figstyle.arm_colors([LABEL.get(r, r) for r in runs])
+    if a.presentation:
+        LABEL.update({r: arms.PRESENTATION.get(f"{r}_rb", arms.PRESENTATION.get(r, r)) for r in runs})
+        pal = arms.colours([f"{r}_rb" for r in runs])
+        col = {LABEL[r]: pal[f"{r}_rb"] for r in runs}
+    else:
+        col = figstyle.arm_colors([LABEL.get(r, r) for r in runs])
+    a.out_dir.mkdir(parents=True, exist_ok=True)
+    out = a.out_dir / f"sim_learned_spectrum_{dataset}{a.tag}"
+    if a.presentation:
+        draw_G_only(s, runs, Bt, col, roles, Path(f"{out}_G"))
     fig, ax = plt.subplots(3, 1, figsize=figstyle.figsize("full", aspect=0.95), sharex=True,
                            layout="constrained", height_ratios=[2.2, 1.2, 0.8])
 
@@ -83,8 +99,35 @@ def main() -> None:
     ax[2].step(c["wavelength"], c["value"], where="mid", color=roles["ink"], lw=0.8)
     ax[2].set_ylabel("reflections")
     ax[2].set_xlabel("wavelength (\\AA)")
-    for p in figstyle.save(fig, OUT / f"sim_learned_spectrum_{dataset}{a.tag}"):
+    for p in figstyle.save(fig, out):
         print(p)
+    plt.close(fig)
+
+
+def draw_G_only(s, runs, Bt, col, roles, out: Path) -> None:
+    """The source spectrum on the truth's scale and each run's learned G(lambda), one panel."""
+    spec = s.filter(kind="spectrum").sort("wavelength")
+    ref = s.filter(kind="G_truth_given_B", method=runs[0]).sort("wavelength")
+    sv = np.interp(ref["wavelength"].to_numpy(), spec["wavelength"].to_numpy(), spec["value"].to_numpy(), left=0, right=0)
+    ok = sv > 0
+    w = ref["n"].to_numpy()[ok]
+    scale = np.exp(np.sum(w * np.log(ref["value"].to_numpy()[ok] / sv[ok])) / w.sum())
+    lo, hi = float(ref["wavelength"].min()), float(ref["wavelength"].max())
+    fig, ax = plt.subplots(figsize=figstyle.figsize("full", aspect=0.5), layout="constrained")
+    ax.plot(spec["wavelength"], spec["value"] * scale, color=roles["muted"], lw=1.2, label="source spectrum (scaled)")
+    ax.plot(ref["wavelength"], ref["value"], "o", color=roles["ink"], ms=3, mfc="none",
+            label=f"truth, $B = {Bt[runs[0]]:.1f}$")
+    for r in runs:
+        g = s.filter(kind="G_learned", method=r).sort("wavelength")
+        ax.plot(g["wavelength"], g["value"], color=col[LABEL.get(r, r)], lw=1.3, label=LABEL.get(r, r))
+    ax.set_xlim(lo - 0.01, hi + 0.01)
+    ax.set_yscale("log")
+    ax.set_xlabel("wavelength (\\AA)")
+    ax.set_ylabel("$G(\\lambda)$ (photons)")
+    ax.legend(fontsize="small", frameon=False)
+    for p in figstyle.save(fig, out):
+        print(p)
+    plt.close(fig)
 
 
 if __name__ == "__main__":

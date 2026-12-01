@@ -340,6 +340,8 @@ if has simpresent; then
   [ ${#CS[@]} -gt 0 ] && step simpresent "${PY[@]}" scripts/figures/fig_careless_stats.py --data "${CS[0]}" --extra-data "${CS[@]:1}" \
     --refine-shells "${RS[@]}" --seed 1 --facet dataset --tool cchalf,ccanom,ccpred,rsplit,isigi,completeness,phenix --correlation pearson \
     --method laue_integrate,svae_bg_rb,t0_rb "${LB[@]}" --presentation --out-dir $PRES --prefix careless
+  [ -f "$DATA/sim_spectrum_mos010/spectrum_vs_truth.csv" ] && step simpresent "${PY[@]}" scripts/figures/fig_sim_learned_spectrum.py \
+    --src "$DATA/sim_spectrum_mos010" --presentation --out-dir $PRES
 fi
 # streak_kmix_comet_profile on mos025 41x41 beside T0 and laue-dials (same reflections), under sim/comet/ and sim/
 C="$DATA/comet41"
