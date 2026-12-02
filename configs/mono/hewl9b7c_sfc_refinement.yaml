@@ -58,7 +58,7 @@ surrogates:
       hermite_sigma_z: 1.0, hermite_max_order_z: 1, input_dim: 64, output_dim: 1323, init_std: 0.5}
   qbg:
     name: gammaB
-    args: {in_features: 64, eps: 1.0e-06, k_min: 0.01, mu_positive_constraint: softplus}
+    args: {in_features: 64, eps: 1.0e-06, k_min: 0.01, positive_constraint: softplus}
 loss:
   name: refinement
   args: {lp_correction: false, mc_samples: 100, eps: 1.0e-06, n_bins: 30, profile_prior_scale: 3.0,
