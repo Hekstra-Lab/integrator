@@ -32,6 +32,10 @@
 #       STEPS=phenix,peaks PHENIX_DMIN=1.70 sbatch scripts/poly/pipeline.slurm
 # REFINE_TAG=<tag> writes that refinement into config<N>_refine_<tag>, beside the
 # full-range one rather than over it.
+# PREDICT_ENV, PREDICT_EXPORT (deconv | rb | lc) and PREDICT_CONFIG set the predict
+# step's env, exported intensity and config (run_pipeline.py --predict-*). For
+# svae_refinement: PREDICT_ENV=integrator-sfc PREDICT_EXPORT=deconv and a
+# PREDICT_CONFIG from `KEYS=deconv rb_predict_config.py <run> <out>`.
 
 set -euo pipefail
 
@@ -94,4 +98,7 @@ fi
     ${DATASET:+--dataset "$DATASET"} \
     ${PHENIX_DMIN:+--phenix-dmin "$PHENIX_DMIN"} \
     ${REFINE_TAG:+--refine-tag "$REFINE_TAG"} \
-    ${CARELESS_SEED:+--careless-seed "$CARELESS_SEED"}
+    ${CARELESS_SEED:+--careless-seed "$CARELESS_SEED"} \
+    ${PREDICT_ENV:+--predict-env "$PREDICT_ENV"} \
+    ${PREDICT_EXPORT:+--predict-export "$PREDICT_EXPORT"} \
+    ${PREDICT_CONFIG:+--predict-config "$PREDICT_CONFIG"}
