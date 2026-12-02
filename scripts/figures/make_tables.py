@@ -1195,6 +1195,72 @@ def table_sim_laue_stages() -> None:
           "integrates the predicted reflections and no others.")
 
 
+def table_sim_datsimx() -> None:
+    """The datsimx simulation settings of the four mosaic rows, from each row's manifest
+    (`simulate.sbatch`) and the mos010 shoebox `physics.yaml`; settings not on the command
+    line are the defaults of datsimx b9600441 (`datsimx.sim --help`)."""
+    import json
+
+    import yaml
+
+    src = ROOT / "docs" / "figures" / "data" / "sim_datsimx"
+    files = sorted(src.glob("manifest_mos*.json")) if src.is_dir() else []
+    if not files:
+        return
+    ms = [json.loads(f.read_text()) for f in files]
+    ms.sort(key=lambda m: float(m["params"]["mos_spread"]))
+    phys = yaml.safe_load((src / "physics_mos010.yaml").read_text())
+
+    def one(key):
+        v = {str(m["params"][key]) for m in ms}
+        if len(v) != 1:
+            raise SystemExit(f"datsimx rows differ in {key}: {v}")
+        return v.pop()
+
+    if len({m.get("extra_datsimx_args", "") for m in ms}) != 1:
+        raise SystemExit("datsimx rows differ in their extra arguments")
+    dist = ms[0]["extra_datsimx_args"].split("--dist")[1].split()[0]
+    nz = ms[0]["noise"]
+    if any(m["noise"] != nz for m in ms):
+        raise SystemExit("datsimx rows differ in their noise settings")
+    code = ms[0]["code"]
+    det = phys["detector"]
+    a, b, c = phys["cell"][:3]
+    mos = ", ".join(f"{float(m['params']['mos_spread']):.2f}" for m in ms)
+    nabc = one("nabc").replace(" ", " $\\times$ ")
+    rows = [
+        ("structure", f"7LVC (datsimx \\texttt{{7lvc.pdb}}), $P2_12_12_1$, {a} $\\times$ {b} $\\times$ {c} \\AA", "datsimx default"),
+        ("structure factors", "mmtbx $F_\\mathrm{calc}$ to 1 \\AA, $k_\\mathrm{sol}$ 0.4, $B_\\mathrm{sol}$ 120 \\AA$^2$", "datsimx default"),
+        ("spectrum", "\\texttt{e080\\_2.lam}, 1.020--1.180 \\AA, 161 points 0.001 \\AA\\ apart", "\\texttt{--specFile}"),
+        ("spectrum samples", f"{one('en_steps')}, evenly spaced in energy", "\\texttt{--enSteps}"),
+        ("mosaic spread (FWHM)", f"{mos}$^\\circ$, one dataset each", "\\texttt{--mosSpread}"),
+        ("mosaic domains", one("mos_doms"), "\\texttt{--mosDoms}"),
+        ("unit cells per domain", nabc, "\\texttt{--Nabc}"),
+        ("crystal size", f"{one('xtal_size')} mm", "\\texttt{--xtalSize}"),
+        ("flux", "$5 \\times 10^9$ photons per shot (\\texttt{--fluxScale} 1)", "datsimx default"),
+        ("beam divergence", "0 mrad", "datsimx default"),
+        ("polarization fraction", f"{phys['beam']['polarization_fraction']}", "datsimx default"),
+        ("background", "water, 2.5 mm thick; one image per run", "datsimx default"),
+        ("exposures", f"{one('numimg')} stills over {one('total_deg')}$^\\circ$, 1$^\\circ$ apart, crystal still during each", "\\texttt{--numimg}, \\texttt{--totalDeg}, \\texttt{--static}"),
+        ("detector", f"Eiger {det['n_fast']} $\\times$ {det['n_slow']} px, {det['pixel_size_mm']} mm, no panel mask", "datsimx default"),
+        ("detector distance", f"{dist} mm", "\\texttt{--dist}"),
+        ("pixel oversampling", "1", "datsimx default"),
+        ("noise", f"Poisson photon counts: gain {nz['gain']} ADU/photon, readout {nz['readout']}, calibration {nz['calib']} \\%, "
+                  f"no PSF, ADC offset {nz['adc']}; seed = shot number", f"\\texttt{{braggaddnoise}} (nanoBragg noise {code['nanoBragg_noise']})"),
+        ("code", f"datsimx {code['datsimx']['commit'][:8]}, easyBragg {code['easyBragg']['commit'][:8]}", "row manifest"),
+    ]
+    t = Table([{"setting": r[0], "value": r[1], "source": r[2]} for r in rows])
+    t.column("setting", label="setting")
+    t.column("value", label="value")
+    t.column("source", label="where it is set")
+    write(t, "sim_datsimx_settings",
+          "Simulation settings of the four datsimx datasets, which differ only in mosaic spread. "
+          "datsimx renders each still with nanoBragg (easyBragg, CUDA) without noise, writing the "
+          "noiseless Bragg image, the per-pixel Miller index and wavelength maps and one background image per "
+          "run; \\texttt{braggaddnoise} then draws the photon counts. Settings marked datsimx default are not "
+          "on the command line and take the value of \\texttt{datsimx.sim --help} at the commit given.")
+
+
 def main() -> int:
     if "--only" in sys.argv and sys.argv[sys.argv.index("--only") + 1] == "sim":
         # the simulation tables read docs/figures/data/sim_downstream and need no DIALS logs
@@ -1205,6 +1271,7 @@ def main() -> int:
         table_sim_mosaic_seeds()
         table_sim_window()
         table_sim_laue_stages()
+        table_sim_datsimx()
         return 0
     if not LOGS.is_dir():
         raise SystemExit(
@@ -1225,6 +1292,7 @@ def main() -> int:
     table_sim_mosaic_seeds()
     table_sim_window()
     table_sim_laue_stages()
+    table_sim_datsimx()
     write_long_format()
     write_statistic_labels()
     return 0
