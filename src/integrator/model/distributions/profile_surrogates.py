@@ -5339,3 +5339,137 @@ class StreakKMixCometProfileSurrogate(StreakKMixT0ProfileSurrogate):
             scale=torch.ones_like(zeros),
             kl=pen,
         )
+
+
+class StreakKMixPoseProfileSurrogate(StreakKMixT0ProfileSurrogate):
+    """T0 with a per-reflection perturbation of its centre and of its streak direction, under a N(0, 1) prior.
+
+    T0 places every profile at the predicted centroid plus a shift f(m) and aligns
+    it with the analytic azimuth phi, both functions of geometry alone. On
+    measured data the predicted centroid is wrong by some amount per reflection
+    and a streak need not point away from the beam centre. Here each reflection
+    carries a pose perturbation z = (z_u, z_v, z_psi) in R^3, read from the profile
+    encoder output x:
+
+        q(z | x) = N(delta(x), diag s(x)^2),   p(z) = N(0, I)
+        delta = max_delta tanh(Linear(x) / max_delta),   s = softplus(Linear(x)) + 1e-4
+        KL = 1/2 sum (delta^2 + s^2 - 1 - 2 log s)
+
+    and moves the T0 profile by pose_sd * z in physical units: the centre by
+    pose_sd_u * z_u px along and pose_sd_v * z_v px across the streak (in the frame
+    at phi), and the streak axis by pose_sd_psi_deg * z_psi degrees about the moved
+    centre. Widths, weights and the geometry shift are T0's and are not
+    perturbed, so the posterior is three-dimensional per reflection. Both
+    Linear layers start at weight sd 1e-3 and s at 1, so the KL is 0 and the
+    profile is T0's at initialisation.
+
+    `zp` holds `pose_samples` draws of z tiled to `mc_samples`; `mean_profile` is
+    the profile at z = delta(x). The KL is reported in `kl` and enters the loss
+    through `profile_kl_weight`.
+
+    Args (beyond StreakKMixT0ProfileSurrogate):
+        input_dim: Width of the profile encoder output x.
+        pose_sd_u: Prior sd of the along-streak centre perturbation, px.
+        pose_sd_v: Prior sd of the across-streak centre perturbation, px.
+        pose_sd_psi_deg: Prior sd of the streak-direction perturbation, degrees.
+        max_delta: Bound on |delta| per coordinate, in prior sds.
+        pose_samples: Draws of z per reflection per step.
+    """
+
+    def __init__(
+        self,
+        input_dim: int = 32,
+        beam_center=None,
+        output_dim: int = 625,
+        profile_shape=None,
+        lambda_min: float | None = None,
+        lambda_max: float | None = None,
+        n_components: int = 3,
+        init_grid_scale: float = 1.0,
+        max_shift: float = 2.0,
+        base_floor: float = 1e-3,
+        geom_hidden: int = 32,
+        # --- the per-reflection pose ---
+        pose_sd_u: float = 1.0,
+        pose_sd_v: float = 1.0,
+        pose_sd_psi_deg: float = 3.0,
+        max_delta: float = 3.0,
+        pose_samples: int = 8,
+    ) -> None:
+        super().__init__(beam_center=beam_center, output_dim=output_dim, profile_shape=profile_shape,
+                         lambda_min=lambda_min, lambda_max=lambda_max, n_components=n_components,
+                         init_grid_scale=init_grid_scale, max_shift=max_shift, base_floor=base_floor,
+                         geom_hidden=geom_hidden)
+        if min(pose_sd_u, pose_sd_v, pose_sd_psi_deg) <= 0:
+            raise ValueError("every pose_sd must be positive")
+        self.max_delta = float(max_delta)
+        self.pose_samples = int(pose_samples)
+        self.register_buffer(
+            "pose_sd", torch.tensor([pose_sd_u, pose_sd_v, math.radians(pose_sd_psi_deg)], dtype=torch.float32)
+        )
+        self.pose_delta = nn.Linear(int(input_dim), 3)
+        self.pose_scale = nn.Linear(int(input_dim), 3)
+        nn.init.normal_(self.pose_delta.weight, std=1e-3)
+        nn.init.zeros_(self.pose_delta.bias)
+        nn.init.normal_(self.pose_scale.weight, std=1e-3)
+        nn.init.constant_(self.pose_scale.bias, math.log(math.expm1(1.0)))
+
+    def q_pose(self, x: Tensor) -> tuple[Tensor, Tensor]:
+        """Mean delta (B, 3) and sd s (B, 3) of q(z | x), in prior sds."""
+        delta = self.max_delta * torch.tanh(self.pose_delta(x) / self.max_delta)
+        return delta, F.softplus(self.pose_scale(x)) + 1e-4
+
+    def profile_at(self, metadata: dict, mask: Tensor | None, z: Tensor, like: Tensor) -> Tensor:
+        """The profile at pose z, (..., B, 3) -> (..., B, n_pix), summing to 1 on the valid pixels."""
+        K = self.K
+        _, h, w = self.profile_shape
+        feats, phi = geometry_features(metadata, self.beam_center, self.lambda_min, self.lambda_max)
+        feats, phi = feats.to(like), phi.to(like)
+        fx = (metadata["xyzcal.px.0"].reshape(-1) - metadata["bbox.0"].reshape(-1)).to(like) - 0.5 - (w - 1) / 2
+        fy = (metadata["xyzcal.px.1"].reshape(-1) - metadata["bbox.2"].reshape(-1)).to(like) - 0.5 - (h - 1) / 2
+
+        th = self.theta0 + self.shape_head(feats)
+        a = self.cap * torch.tanh(F.softplus(th[:, :K]) / self.cap)
+        c = self.cap * torch.tanh(F.softplus(th[:, K : 2 * K]) / self.cap)
+        wk = torch.softmax(th[:, 2 * K : 3 * K], -1)
+        shift = self.max_shift * torch.tanh(th[:, 3 * K :] / self.max_shift)
+
+        # the pose in physical units; z may carry a leading sample axis
+        d = z * self.pose_sd.to(like)
+        su, sv = shift[:, 0] + d[..., 0], shift[:, 1] + d[..., 1]  # centre offset in the frame at phi, px
+        cs, sn = torch.cos(phi), torch.sin(phi)
+        cx = fx + cs * su - sn * sv
+        cy = fy + sn * su + cs * sv
+        ct, st = torch.cos(phi + d[..., 2]), torch.sin(phi + d[..., 2])
+        X = self._px - cx[..., None]
+        Y = self._py - cy[..., None]
+        u = ct[..., None] * X + st[..., None] * Y
+        v = -st[..., None] * X + ct[..., None] * Y
+
+        g = torch.exp(-0.5 * (u[..., None] ** 2 / (a[:, None] ** 2 + 1 / 12)
+                              + v[..., None] ** 2 / (c[:, None] ** 2 + 1 / 12)))
+        if mask is not None:
+            g = g * mask.reshape(mask.shape[0], -1).to(g)[..., None]
+        g = g / g.sum(-2, keepdim=True).clamp_min(1e-30)
+        g = (g * wk[:, None]).sum(-1)
+        return masked_softmax(torch.log(g + self.floor), mask)
+
+    def forward(self, x: Tensor, mc_samples: int = 1, metadata: dict | None = None, **kwargs) -> ProfileSurrogateOutput:
+        if metadata is None:
+            raise ValueError("streak_kmix_pose_profile needs metadata")
+        mask = kwargs.get("mask")
+        B = x.shape[0]
+        delta, s = self.q_pose(x)
+        n_z = max(1, min(self.pose_samples, mc_samples))
+        z = delta[None] + s[None] * torch.randn(n_z, B, 3, device=x.device, dtype=x.dtype)
+        p_s = self.profile_at(metadata, mask, z, x)
+        p_s = p_s.repeat(-(-mc_samples // n_z), 1, 1)[:mc_samples]
+        kl = 0.5 * (delta.pow(2) + s.pow(2) - 1 - 2 * s.log()).sum(-1)
+        zeros = x.new_zeros(B, 1)
+        return ProfileSurrogateOutput(
+            zp=p_s,
+            mean_profile=self.profile_at(metadata, mask, delta, x),
+            loc=zeros,
+            scale=torch.ones_like(zeros),
+            kl=kl,
+        )
