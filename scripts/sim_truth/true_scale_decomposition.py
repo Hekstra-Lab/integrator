@@ -1,0 +1,216 @@
+"""The true per-observation Laue scale of a datsimx row, decomposed into physical terms.
+
+A simulated Laue observation's noiseless intensity is I_true,i = s_i |F_true(h_i)|^2 with
+every factor the simulator applied folded into s_i. The truth table
+(`truth_table.py`: i_true, lam_mean, x_cen, y_cen per shot and Miller index) and the
+simulation's structure factors (`ground_truth.mtz`, F(+) and F(-)) give it exactly:
+
+    log s_i = log I_true,i - 2 log |F_true(h_i)|
+
+This regresses log s on terms computed from the geometry, with their exponents free,
+stage by stage, and reports the RMS of log s each stage leaves (`rms_resid`) and the
+fitted exponents:
+
+    spectrum      log S(lambda), S the incident spectrum file (e080_2.lam), interpolated
+    lambda        log lambda                       (Laue lambda^4-type factors)
+    lorentz       log sin(theta)                   (1/sin^2 theta-type factors)
+    polarisation  log P, the Kahn factor for a beam polarised along the axis normal to
+                  `--polarisation-normal`; both axes are tried and the better kept
+    solid_angle   log (D / R)^3, the solid angle of a pixel on the flat detector
+    image         one offset per shot
+    residual      a smooth function of detector x, y and d (degree-3 polynomial), the
+                  part no term above explains
+
+so the scale model can be built from the terms that carry the variance, with the
+exponents the simulator used. Observations with i_true below --min-itrue are left
+out: they sit at the band edges, where log s is dominated by the edge cut-off.
+
+With --checkpoint, a trained merging run's LaueSpectralScale G(lambda) is evaluated
+at every observation and scored against log s with the overall level removed (a
+gauge of the merge), as rms and CC.
+
+    python scripts/sim_truth/true_scale_decomposition.py \\
+        --truth-table $PF/mos005/truth/truth_reflections.csv \\
+        --truth-mtz $PF/mos005/truth/ground_truth.mtz \\
+        --spectrum /n/holylabs/hekstra_lab/Users/laldama/data/spectra/e080_2.lam \\
+        --physics $PF/mos005/shoeboxes/pc_m0_default_25/physics.yaml \\
+        --dataset mos005 --out $PF/mos005/figdata_svaeref/true_scale_decomposition.csv
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import reciprocalspaceship as rs
+import yaml
+
+
+def load_observations(truth_table: Path, truth_mtz: Path, min_itrue: float) -> pl.DataFrame:
+    t = pl.read_csv(truth_table, infer_schema_length=None).filter(pl.col("i_true") >= min_itrue)
+    gt = rs.read_mtz(str(truth_mtz))
+    sg = gt.spacegroup
+    hkl = t.select("h", "k", "l").to_numpy().astype(np.int32)
+    asu, isym = rs.utils.hkl_to_asu(hkl, sg)
+    plus = isym % 2 == 1
+    gtr = gt.reset_index()
+    keys = [tuple(r) for r in gtr[["H", "K", "L"]].to_numpy()]
+    fp = dict(zip(keys, gtr["F(+)"].to_numpy(dtype=float)))
+    fm = dict(zip(keys, gtr["F(-)"].to_numpy(dtype=float)))
+
+    def f_true(a, is_plus):
+        # the observed mate's column, falling back to the other for centrics,
+        # which carry only one
+        first, second = (fp, fm) if is_plus else (fm, fp)
+        v = first.get(a, np.nan)
+        return second.get(a, np.nan) if np.isnan(v) else v
+
+    F = np.array([f_true(tuple(a), p) for a, p in zip(asu.tolist(), plus)])
+    cell = gt.cell
+    d = np.array([cell.calculate_d(list(map(int, r))) for r in hkl])
+    t = t.with_columns(F=pl.Series(F), d=pl.Series(d))
+    t = t.filter(pl.col("F").is_not_nan() & (pl.col("F") > 0))
+    return t.with_columns(log_s=(pl.col("i_true").log() - 2.0 * pl.col("F").log()))
+
+
+def geometry(t: pl.DataFrame, phys: dict, spectrum: Path, pol_axis: str) -> dict[str, np.ndarray]:
+    det = phys["detector"]
+    pix0 = np.array(det["pix0_mm"])
+    fast, slow = np.array(det["fast"]), np.array(det["slow"])
+    px = det["pixel_size_mm"]
+    x, y = t["x_cen"].to_numpy(), t["y_cen"].to_numpy()
+    lab = pix0[None, :] + (x[:, None] * px) * fast[None, :] + (y[:, None] * px) * slow[None, :]
+    R = np.linalg.norm(lab, axis=1)
+    u = lab / R[:, None]
+    s0 = np.array(phys["beam"]["s0_hat"], dtype=float)
+    cos2t = u @ s0
+    two_theta = np.arccos(np.clip(cos2t, -1, 1))
+    normal = np.cross(fast, slow)
+    D = abs(pix0 @ normal)
+    pn = np.array(phys["beam"]["polarization_normal"], dtype=float)
+    frac = float(phys["beam"]["polarization_fraction"])
+    e_main = np.cross(pn, s0)  # electric vector of the main polarisation
+    e_main /= np.linalg.norm(e_main)
+    if pol_axis == "swapped":
+        e_main, pn = pn, e_main
+    P = frac * (1 - (u @ e_main) ** 2) + (1 - frac) * (1 - (u @ pn) ** 2)
+    lam = t["lam_mean"].to_numpy()
+    spec = pl.read_csv(spectrum)
+    S = np.interp(lam, spec["wavelength"].to_numpy(), spec["intensity"].to_numpy())
+    return {
+        "spectrum": np.log(np.clip(S, 1e-12, None)),
+        "lambda": np.log(lam),
+        "lorentz": np.log(np.sin(two_theta / 2)),
+        "polarisation": np.log(np.clip(P, 1e-9, None)),
+        "solid_angle": 3.0 * np.log(D / R),
+        "x": (x - x.mean()) / x.std(),
+        "y": (y - y.mean()) / y.std(),
+        "dn": (t["d"].to_numpy() - t["d"].to_numpy().mean()) / t["d"].to_numpy().std(),
+    }
+
+
+def fit(y: np.ndarray, cols: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    X = np.column_stack([np.ones_like(y), *cols]) if cols else np.ones((len(y), 1))
+    beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+    return beta, y - X @ beta
+
+
+def poly3(g: dict) -> list[np.ndarray]:
+    x, y, d = g["x"], g["y"], g["dn"]
+    out = []
+    for i in range(4):
+        for j in range(4 - i):
+            for k in range(4 - i - j):
+                if i + j + k:
+                    out.append(x**i * y**j * d**k)
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--truth-table", type=Path, required=True)
+    ap.add_argument("--truth-mtz", type=Path, required=True)
+    ap.add_argument("--spectrum", type=Path, required=True)
+    ap.add_argument("--physics", type=Path, required=True, help="the shoebox set's physics.yaml (detector, beam)")
+    ap.add_argument("--dataset", required=True)
+    ap.add_argument("--min-itrue", type=float, default=1.0)
+    ap.add_argument("--checkpoint", type=Path, default=None, help="a merging run's checkpoint with a LaueSpectralScale")
+    ap.add_argument("--lambda-range", type=float, nargs=2, default=None, help="the scale's lambda_min, lambda_max")
+    ap.add_argument("--out", type=Path, required=True)
+    a = ap.parse_args()
+
+    phys = yaml.safe_load(a.physics.read_text())
+    t = load_observations(a.truth_table, a.truth_mtz, a.min_itrue)
+    y = t["log_s"].to_numpy()
+    shot = t["shot"].to_numpy()
+    _, shot_idx = np.unique(shot, return_inverse=True)
+    onehot = np.eye(shot_idx.max() + 1)[shot_idx][:, 1:]
+    print(f"{len(t):,} observations with i_true >= {a.min_itrue}; sd(log s) {y.std():.3f}")
+
+    best = None
+    for axis in ("as_given", "swapped"):
+        g = geometry(t, phys, a.spectrum, axis)
+        _, r = fit(y, [g["spectrum"], g["lambda"], g["lorentz"], g["polarisation"]])
+        if best is None or r.std() < best[1]:
+            best = (axis, r.std(), g)
+    axis, _, g = best
+    print(f"polarisation axis: {axis}")
+
+    stages = [
+        ("none", []),
+        ("spectrum", ["spectrum"]),
+        ("+lambda", ["spectrum", "lambda"]),
+        ("+lorentz", ["spectrum", "lambda", "lorentz"]),
+        ("+polarisation", ["spectrum", "lambda", "lorentz", "polarisation"]),
+        ("+solid_angle", ["spectrum", "lambda", "lorentz", "polarisation", "solid_angle"]),
+    ]
+    rows = []
+    for name, terms in stages:
+        beta, r = fit(y, [g[k] for k in terms])
+        coefs = dict(zip(terms, beta[1:]))
+        rows.append({"dataset": a.dataset, "stage": name, "rms_resid": r.std(),
+                     "frac_var_explained": 1 - r.var() / y.var(), **{f"exp_{k}": v for k, v in coefs.items()}})
+    phys_terms = [g[k] for k in ("spectrum", "lambda", "lorentz", "polarisation", "solid_angle")]
+    beta, r = fit(y, phys_terms + [onehot])
+    rows.append({"dataset": a.dataset, "stage": "+image", "rms_resid": r.std(), "frac_var_explained": 1 - r.var() / y.var()})
+    beta, r = fit(y, phys_terms + [onehot] + poly3(g))
+    rows.append({"dataset": a.dataset, "stage": "+residual(x,y,d)", "rms_resid": r.std(),
+                 "frac_var_explained": 1 - r.var() / y.var()})
+
+    if a.checkpoint is not None:
+        import torch
+
+        from integrator.model.loss.learned_spectrum import ChebyshevSpectrum
+
+        sd = torch.load(a.checkpoint, map_location="cpu", weights_only=False)["state_dict"]
+        c = sd["scale_fn.spectrum.c"]
+        lo, hi = a.lambda_range
+        spec = ChebyshevSpectrum(degree=len(c) - 1, lambda_min=lo, lambda_max=hi)
+        with torch.no_grad():
+            spec.c.copy_(c)
+            log_g = spec.get_log_G(torch.as_tensor(t["lam_mean"].to_numpy(), dtype=torch.float32)).numpy()
+        dev = (log_g - log_g.mean()) - (y - y.mean())
+        rows.append({"dataset": a.dataset, "stage": "learned G(lambda)", "rms_resid": dev.std(),
+                     "frac_var_explained": 1 - dev.var() / y.var(),
+                     "cc_learned_vs_true": float(np.corrcoef(log_g, y)[0, 1]),
+                     "cc_learned_vs_spectrum": float(np.corrcoef(log_g, g["spectrum"])[0, 1])})
+
+    cols = sorted({k for r in rows for k in r}, key=lambda k: (k not in ("dataset", "stage", "rms_resid", "frac_var_explained"), k))
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    with open(a.out, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols)
+        w.writeheader()
+        for r in rows:
+            w.writerow(r)
+    for r in rows:
+        ex = " ".join(f"{k[4:]} {v:+.2f}" for k, v in r.items() if k.startswith("exp_"))
+        extra = " ".join(f"{k} {v:.3f}" for k, v in r.items() if k.startswith("cc_"))
+        print(f"{r['stage']:20s} rms {r['rms_resid']:.4f}  explained {r['frac_var_explained']:.3f}  {ex} {extra}")
+    print(f"wrote {a.out}")
+
+
+if __name__ == "__main__":
+    main()
