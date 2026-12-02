@@ -6,7 +6,9 @@ MODEL 0 being the start itself:
 
     <out>/trajectory_<name>.pdb    B column = refined B (8 pi^2 sigma^2),
                                    occupancy column = |x - x_true| in A
-    <out>/truth.pdb                the true model restricted to the same atoms
+    <out>/truth.pdb                the true model restricted to the same atoms (with --truth)
+    <out>/final_<name>.pdb         the last checkpoint as a scoreable model: occupancy 1,
+                                   the B-factors its F_calc used (see below)
     <out>/refinement_trajectory.csv  long format, one row per (method, epoch)
 
 The atoms are matched to the truth on (chain, residue number, insertion code,
@@ -74,7 +76,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("runs", nargs="+", help="name=run_dir")
     ap.add_argument("--start", required=True, help="the starting model the run refined")
-    ap.add_argument("--truth", required=True, help="the model the data were simulated from")
+    ap.add_argument("--truth", default=None,
+                    help="the model the data were simulated from; without it the distance columns are empty")
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -84,22 +87,23 @@ def main() -> None:
 
     start = gemmi.read_structure(args.start)
     start.setup_entities()
-    truth = gemmi.read_structure(args.truth)
-    truth_pos = {k: np.array(a.pos.tolist()) for k, a in _atoms(truth)}
     keys = [k for k, _ in _atoms(start)]
-    missing = [k for k in keys if k not in truth_pos]
-    if missing:
-        raise SystemExit(f"{len(missing)} start atoms have no truth atom, e.g. {missing[:3]}")
-    T = np.stack([truth_pos[k] for k in keys])
     S0 = np.stack([np.array(a.pos.tolist()) for _, a in _atoms(start)])
     protein = np.array([k[3] in _PROTEIN for k in keys])
-
-    # the truth restricted to the start's atoms, in the start's order
-    t_only = start.clone()
-    for (_, at), x in zip(_atoms(t_only), T, strict=True):
-        at.pos = gemmi.Position(*x)
-        at.aniso = gemmi.SMat33f(0, 0, 0, 0, 0, 0)
-    t_only.write_pdb(str(out / "truth.pdb"))
+    T = None
+    if args.truth is not None:
+        truth = gemmi.read_structure(args.truth)
+        truth_pos = {k: np.array(a.pos.tolist()) for k, a in _atoms(truth)}
+        missing = [k for k in keys if k not in truth_pos]
+        if missing:
+            raise SystemExit(f"{len(missing)} start atoms have no truth atom, e.g. {missing[:3]}")
+        T = np.stack([truth_pos[k] for k in keys])
+        # the truth restricted to the start's atoms, in the start's order
+        t_only = start.clone()
+        for (_, at), x in zip(_atoms(t_only), T, strict=True):
+            at.pos = gemmi.Position(*x)
+            at.aniso = gemmi.SMat33f(0, 0, 0, 0, 0, 0)
+        t_only.write_pdb(str(out / "truth.pdb"))
 
     rows = []
     for spec in args.runs:
@@ -125,12 +129,12 @@ def main() -> None:
         for i, (ep, X, B, sd) in enumerate(frames):
             model = start[0].clone()
             model.num = i + 1  # MODEL 1 is the start, MODEL n+1 the n-th checkpoint
-            dist = np.linalg.norm(X - T, axis=1)
+            dist = np.linalg.norm(X - T, axis=1) if T is not None else np.full(len(X), np.nan)
             atoms = [a for ch in model for res in ch for a in res]
             for at, x, bb, dd in zip(atoms, X, B, dist, strict=True):
                 at.pos = gemmi.Position(*x)
                 at.b_iso = float(bb)
-                at.occ = float(dd)
+                at.occ = float(dd) if T is not None else 1.0
                 at.aniso = gemmi.SMat33f(0, 0, 0, 0, 0, 0)
             traj.add_model(model)
             row = {
@@ -154,9 +158,26 @@ def main() -> None:
                 )
             rows.append(row)
         traj.write_pdb(str(out / f"trajectory_{name}.pdb"))
+
+        # the last checkpoint as a model phenix can score: occupancies 1, and
+        # the B-factors the run's F_calc used -- its refined isotropic B under
+        # `atom_anisou: drop`, the starting model's ANISOU otherwise, because
+        # SFcalculator then ignored the isotropic B
+        anisou = cfg["integrator"]["args"].get("atom_anisou", "keep")
+        final = start.clone()
+        _, X, B, _ = frames[-1]
+        for (_, at), x, bb in zip(_atoms(final), X, B, strict=True):
+            at.pos = gemmi.Position(*x)
+            at.occ = 1.0
+            if anisou == "drop":
+                at.b_iso = float(bb)
+                at.aniso = gemmi.SMat33f(0, 0, 0, 0, 0, 0)
+        final.write_pdb(str(out / f"final_{name}.pdb"))
+
         last = rows[-1]
         print(f"{name}: {len(frames)} models, rmsd to truth {rows[-len(frames)]['rmsd_truth']:.3f} -> "
-              f"{last['rmsd_truth']:.3f} A, written {out / f'trajectory_{name}.pdb'}")
+              f"{last['rmsd_truth']:.3f} A, written {out / f'trajectory_{name}.pdb'} and final_{name}.pdb "
+              f"(atom_anisou {anisou})")
 
     cols = ["method", "dataset", "epoch", "rmsd_truth", "rmsd_truth_protein", "shift_start", "b_mean",
             "sigma_a_s0", "sigma_a_mid", "sigma_a_smax", "k_sol", "B_sol", "s_sq_max"]

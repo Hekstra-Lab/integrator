@@ -128,3 +128,10 @@ peaks:
 reference:                      # optional, for comparison plots only
   peaks: null
   refine_log: null
+
+model:                          # read only by the opt-in `model` step (svae_refinement runs)
+  truth: ${REPO}/reference_data/7lvc.pdb
+                                # the structure datsimx simulated from (byte-identical to
+                                #   datsimx's own 7lvc.pdb); its atoms score the run's and
+                                #   phenix's refined models
+

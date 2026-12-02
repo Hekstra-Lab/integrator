@@ -25,6 +25,9 @@ import yaml
 from integrator.utils import checkpoints, phenix
 
 ALL_STEPS = ("predict", "careless", "stats", "phenix", "peaks")
+# Run only when named in --steps, so every existing call is unchanged.
+# `model`: score the atoms an svae_refinement run refined (step_model).
+OPTIONAL_STEPS = ("model",)
 
 # `careless.<tool>` -> which of careless's three outputs it reads, how many
 # resolution bins it defaults to, and whether it takes `-m/--method`.
@@ -108,9 +111,10 @@ def parse_args():
     p.add_argument(
         "--steps",
         default=None,
-        help=f"Comma-separated subset of {ALL_STEPS}. Defaults to all of "
-             f"them with --run-dir, and to `stats` alone with --out-base, "
-             f"which is what --out-base did when it ran nothing else.",
+        help=f"Comma-separated subset of {ALL_STEPS}, plus the opt-in {OPTIONAL_STEPS}. "
+             f"Defaults to all of {ALL_STEPS} with --run-dir, and to `stats` alone with "
+             f"--out-base, which is what --out-base did when it ran nothing else. "
+             f"`model` scores an svae_refinement run's own atoms (step_model).",
     )
     p.add_argument(
         "--config",
@@ -790,7 +794,7 @@ def main():
         raise SystemExit("--run-dir is required unless --out-base or --mtz is given")
     run_dir = args.run_dir.resolve()
     steps = [s for s in (args.steps or ",".join(ALL_STEPS)).split(",") if s]
-    unknown = set(steps) - set(ALL_STEPS)
+    unknown = set(steps) - set(ALL_STEPS) - set(OPTIONAL_STEPS)
     if unknown:
         raise SystemExit(f"unknown steps: {sorted(unknown)}")
 
@@ -801,7 +805,7 @@ def main():
     if "predict" in steps:
         step_predict(cfg, run_dir, args.dry_run)
 
-    if {"careless", "stats", "phenix", "peaks"} & set(steps):
+    if {"careless", "stats", "phenix", "peaks", "model"} & set(steps):
         targets = downstream_mtzs(cfg, run_dir, args)
         if len(targets) > 1:
             print(f"scoring  : {len(targets)} epochs: "
@@ -862,6 +866,81 @@ def process_one(cfg, mtz: Path, steps, args) -> None:
         refine2 = step_phenix(cfg, merged, work_dir, args.dry_run)
     if "peaks" in steps:
         step_peaks(cfg, refine2 or work_dir / "refine2", merged, args.dry_run)
+    if "model" in steps:
+        step_model(cfg, args.run_dir.resolve(), merged, work_dir, args.dry_run)
+
+
+def step_model(cfg, run_dir: Path, merged: Path, work_dir: Path, dry) -> None:
+    """Score the atomic model an svae_refinement run refined, beside phenix's.
+
+    1. `dump_refinement_trajectory.py` writes the run's last checkpoint as
+       `<work_dir>/model/final_<name>.pdb` (and the trajectory beside it);
+    2. phenix scores that model against the same merge and R-free flags as
+       pass 2, through pass 2's eff with zero macro-cycles: bulk solvent and
+       scale are fitted, the model is not moved, so R-work and R-free are the
+       model's own, and a RESULT line (`metrics.emit_result`) records them as
+       variant `own_atoms`;
+    3. with `model.truth` (a simulation's true model), the starting model, the
+       run's atoms and phenix's pass-2 model are each compared with it by
+       `score_models_vs_truth.py` into `<work_dir>/model/models_vs_truth.csv`.
+
+    Config block `model:`: `env` (default predict.env; needs SFC-free torch
+    only, so integrator-cuda-dev works), `truth` (optional), `dataset`
+    (default the run directory's name).
+    """
+    import re
+
+    from integrator.utils import metrics
+
+    mcfg = cfg.get("model", {}) or {}
+    pcfg = cfg.get("phenix", {})
+    env = mcfg.get("env") or cfg.get("predict", {}).get("env")
+    name = run_dir.name
+    dataset = mcfg.get("dataset", name)
+    out = work_dir / "model"
+    score_dir = out / "score"
+    if not dry:
+        score_dir.mkdir(parents=True, exist_ok=True)
+    repo = Path(__file__).resolve().parents[2]
+    truth = mcfg.get("truth")
+
+    dump = (f"python {repo}/scripts/figures/dump_refinement_trajectory.py {name}={run_dir} "
+            f"--start {Path(pcfg['pdb']).resolve()} --dataset {dataset} --out {out}"
+            + (f" --truth {Path(truth).resolve()}" if truth else ""))
+    run(in_env(dump, env), dry=dry)
+    final = out / f"final_{name}.pdb"
+
+    subs = {"MTZFILE": merged, "MODELFILE": final}
+    if pcfg.get("rfree"):
+        subs["FREEFILE"] = pcfg["rfree"]
+    if dry:
+        print(f"\n$ phenix.refine <eff2 with MODELFILE={final}, number_of_macro_cycles = 0>  (cwd {score_dir})")
+    else:
+        if not phenix.eff_takes_substitution(pcfg["eff2"]):
+            raise SystemExit("step model needs a phenix 2.0 eff2 with $MODELFILE substitution")
+        eff = phenix.render_eff(pcfg["eff2"], score_dir / "refine.eff", **subs)
+        text = Path(eff).read_text()
+        text, n = re.subn(r"number_of_macro_cycles\s*=\s*\d+", "number_of_macro_cycles = 0", text, count=1)
+        if not n:
+            raise SystemExit(f"{pcfg['eff2']} sets no number_of_macro_cycles to zero")
+        Path(eff).write_text(text)
+        run(in_env(f'phenix.refine "{eff}"', pcfg["env"]), cwd=score_dir, dry=dry)
+        logs = sorted(score_dir.glob("*_[0-9]*.log"))
+        res = metrics.refinement_from_phenix_log(logs[-1]) if logs else None
+        if res:
+            print(metrics.emit_result(name, "own_atoms", res["r_work"], res["r_free"]))
+        else:
+            print(f"step model: no phenix result under {score_dir}")
+
+    if truth:
+        refine2 = work_dir / "refine2"
+        phen = refined_output(refine2, pcfg.get("prefix", "refined"), ".pdb")
+        models = [f"start={Path(pcfg['pdb']).resolve()}", f"own={final}"]
+        if dry or phen.exists():
+            models.append(f"phenix={phen}")
+        cmd = (f"python {repo}/scripts/sim_truth/score_models_vs_truth.py --truth {Path(truth).resolve()} "
+               f"--method {name} --dataset {dataset} --out {out / 'models_vs_truth.csv'} " + " ".join(models))
+        run(in_env(cmd, env), dry=dry)
 
 
 if __name__ == "__main__":
