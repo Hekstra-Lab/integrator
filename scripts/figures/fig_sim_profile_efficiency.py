@@ -59,6 +59,14 @@ METHODS = {
     "geom_both": ("geom\\_both (geometric basis)", "geom_both_rb"),
     "comet": ("comet", "comet_rb"),
 }
+# Drawn only when present, and then coloured over the methods present: adding
+# them to METHODS would put it over figstyle's eight categorical colours and
+# turn every existing efficiency figure into a ramp of one hue.
+EXTRA_METHODS = {
+    # svae_refinement: geom_both with the sigma_A prior of an atomic model (2026-12)
+    "svaeref": ("svae\\_refinement, $B$ fixed", "svaeref_rb"),
+    "svaeref_isoB": ("svae\\_refinement, $B$ refined", "svaeref_isoB_rb"),
+}
 ROWS = (("c2", "median $\\cos^2(p, p_\\mathrm{true})$", 1.0, (0.0, 1.05)),
         ("kappa_median", "median $\\kappa = \\sum p\\,p_\\mathrm{true} / \\sum p^2$", 1.0, (0.3, 1.3)))
 
@@ -100,7 +108,13 @@ def main() -> None:
             dfs[0] = pl.concat([dfs[0], more], how="diagonal_relaxed").sort("lo")
         sets.append((label, dfs))
     figstyle.use()
-    colour = colours([v[1] for v in METHODS.values()])
+    present = {m for _, dfs in sets for df in dfs for m in df["method"].unique().to_list()}
+    extra = {m: v for m, v in EXTRA_METHODS.items() if m in present}
+    if extra:
+        METHODS.update(extra)
+        colour = colours([v[1] for m, v in METHODS.items() if m in present])
+    else:
+        colour = colours([v[1] for v in METHODS.values()])
     ink = figstyle.roles()["ink"]
     ref = figstyle.reference_style()
     fig, axes = plt.subplots(len(ROWS), len(sets), figsize=figstyle.figsize("full", aspect=0.55),

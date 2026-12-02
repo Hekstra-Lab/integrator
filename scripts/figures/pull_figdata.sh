@@ -440,6 +440,27 @@ if has refine_traj; then
     --dataset mos005_pc_m0_default --out $T" || exit 1
   mkdir -p "$DEST/refinement_trajectory"
   scp -q "cannon:$T/*.pdb" "cannon:$T/refinement_trajectory.csv" "$DEST/refinement_trajectory/" && echo "refine_traj <- $T"
+  # the mos005 figure reducers run on the svae_refinement arms (geom_both and
+  # laue.integrate included as baselines), into figdata_svaeref
+  F=$PF/figdata_svaeref
+  mkdir -p "$DEST/sim_svaeref"
+  scp -q "cannon:$F/profile_truth_examples_mos005_svaeref.npz" "cannon:$F/profile_fit_vs_truth_mos005_svaeref.csv" \
+    "cannon:$F/profile_neff_vs_truth_mos005_svaeref.csv" "cannon:$F/background_vs_truth_mos005_svaeref.csv" \
+    "$DEST/sim_svaeref/" && echo "sim_svaeref <- $F"
+  # truth scores: the new arms' rows appended to mos005's, as tag mos005svaeref,
+  # so one figure draws them beside the existing arms (same reducer, same columns)
+  tmp=$(mktemp -d)
+  scp -q "cannon:$F/scores/scores.csv" "cannon:$F/scores/scores_by_d.csv" "cannon:$F/scores/crps.csv" \
+    "cannon:$F/scores/joined.csv.gz" "$tmp/"
+  for kind in scores scores_by_d; do
+    base="$DEST/sim_truth_${kind}_mos005_pc.csv"
+    [ -f "$base" ] && { cat "$base"; tail -n +2 "$tmp/$kind.csv"; } > "$DEST/sim_truth_${kind}_mos005svaeref_pc.csv"
+  done
+  [ -f "$DEST/sim_crps_mos005_pc.csv" ] && { cat "$DEST/sim_crps_mos005_pc.csv"; tail -n +2 "$tmp/crps.csv"; } \
+    > "$DEST/sim_crps_mos005svaeref_pc.csv"
+  [ -f "$DEST/sim_truth_joined_mos005_pc.csv.gz" ] && { gzip -dc "$DEST/sim_truth_joined_mos005_pc.csv.gz"; \
+    gzip -dc "$tmp/joined.csv.gz" | tail -n +2; } | gzip > "$DEST/sim_truth_joined_mos005svaeref_pc.csv.gz"
+  rm -r "$tmp"
 fi
 
 ls -la "$DEST"

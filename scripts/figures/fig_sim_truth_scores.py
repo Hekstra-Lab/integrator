@@ -51,7 +51,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "docs" / "figures" / "data" / "sim_truth_scores_mos010_pc.csv"
 OUT = ROOT / "docs" / "figures" / "sim"
 ARCH = ("svae", "svae_bg", "svae_conjugate")
-EST = {"rb": "-", "posterior": "--"}
+EST = {"rb": "-", "posterior": "--", "deconv": "-."}  # deconv: q(I) with its prior divided out
 PANELS = (("rel_dev_mean", "mean $(\\hat I - I_\\mathrm{true}) / I_\\mathrm{true}$"),
           ("dev_sd", "sd $(\\hat I - I_\\mathrm{true})$ (photons)"),
           ("z_mean", "mean $z$"),

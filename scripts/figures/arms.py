@@ -52,6 +52,12 @@ LABELS = {
     "t0_posterior": "T0, posterior",
     "p2_posterior": "P2, posterior",
     "b1_posterior": "B1, posterior",
+    # svae_refinement arms on mos005 (2026-12): geom_both with the sigma_A prior of
+    # an SFcalculator atomic model; deconv = q(I) with that prior divided out
+    "svaeref_rb": r"svae\_refinement, $B$ fixed, $i_\mathrm{rb}$",
+    "svaeref_deconv": r"svae\_refinement, $B$ fixed, deconvolved",
+    "svaeref_isoB_rb": r"svae\_refinement, $B$ refined, $i_\mathrm{rb}$",
+    "svaeref_isoB_deconv": r"svae\_refinement, $B$ refined, deconvolved",
 }
 
 # The axis ratio of the profiles each model fits to its OWN bright
