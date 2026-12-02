@@ -250,6 +250,28 @@ def test_misconfigurations_raise(tmp_path, integrator, loss, match):
         construct_integrator(_cfg(tmp_path, integrator=integrator, loss=loss))
 
 
+def test_the_deconvolved_export_does_not_depend_on_the_prior(fresh):
+    """Dividing out the sigma_A prior leaves the likelihood: the same whatever sigma_A is."""
+    m = fresh
+    m.eval()
+    m.predict_keys = list(m.predict_keys) + ["i_deconv", "var_deconv", "deconv_floored", "qi_mean"]
+    batch = _batch(m, b=32)
+    outs = []
+    for c0 in (2.0, -2.0):  # sigma_A about 0.88 and 0.12
+        with torch.no_grad():
+            m.sigma_a_coef.zero_()
+            m.sigma_a_coef[0] = c0
+            outs.append(m.predict_step(batch, 0))
+    a, b = outs
+    # the posterior moved with the prior ...
+    assert not torch.allclose(a["qi_mean"], b["qi_mean"])
+    # ... and the export did not
+    ok = (a["deconv_floored"] == 0) & (b["deconv_floored"] == 0)
+    assert ok.float().mean() > 0.9
+    assert torch.allclose(a["i_deconv"][ok], b["i_deconv"][ok], rtol=1e-4)
+    assert torch.allclose(a["var_deconv"][ok], b["var_deconv"][ok], rtol=1e-4)
+
+
 def test_an_observation_beyond_dmin_raises(model):
     _, _, _, metadata = _batch(model)
     metadata["H"][0] = 30.0  # d about 1.1 A, outside the 3 A list

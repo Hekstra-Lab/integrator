@@ -9,7 +9,7 @@
 #                                   anomalous false, flat bulk solvent, atom_lr 1e-4,
 #                                   kl_atom_weight 1/N_train = 1/180,078 (225,098 x 0.8),
 #                                   sigma_A Chebyshev degree 3 starting at 0.8
-#   integrator.args.predict_keys  + is_free
+#   integrator.args.predict_keys  + is_free, i_deconv, var_deconv, deconv_floored (the sigma_A-deconvolved export)
 #   loss.args.intensity_kl_weight 1.0 -> 0.0 (the class adds the KL against the sigma_A prior)
 # The qbg and qi surrogate blocks are kept so the file stays comparable; the class drops both
 # (conjugate posteriors), as svae_bg should. Needs SFC_Torch: ENV_TRAIN=integrator-sfc.
@@ -56,6 +56,9 @@ integrator:
     - K
     - L
     - is_free
+    - i_deconv
+    - var_deconv
+    - deconv_floored
     data_dim: 2d
     d: 1
     h: 25

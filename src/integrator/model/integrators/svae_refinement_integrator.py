@@ -168,8 +168,13 @@ class SVAERefinementIntegrator(SVAEBackgroundIntegrator):
 
     def _forward_impl(self, counts, shoebox, mask, metadata):
         self.__dict__["_e_sq"] = self.atoms.e_sq()
+        self.__dict__["_prior"] = None
         try:
             out = super()._forward_impl(counts, shoebox, mask, metadata)
+            # the conjugate q(I) builds the prior on the way; an amortized
+            # q(I) does not, and the KL and the export still need it
+            if self.__dict__["_prior"] is None:
+                self._intensity_prior(metadata, counts.device)
         finally:
             self.__dict__["_e_sq"] = None
         self.__dict__["_qi"] = out["qi"]
@@ -177,6 +182,45 @@ class SVAERefinementIntegrator(SVAEBackgroundIntegrator):
             self._rows(metadata, counts.device)
         ].float()
         return out
+
+    def _add_deconvolved(self, forward_out: dict, metadata: dict) -> None:
+        """`i_deconv`, `var_deconv`: q(I) with the sigma_A prior divided back out.
+
+        The base class divides by the loss's Wilson prior, which is not the
+        prior this class imposes; dividing by it would leave the sigma_A prior,
+        and with it F_calc, inside the exported intensity. Here the divisor is
+        the prior `_intensity_prior` built for this batch, so
+
+            Gamma(alpha, beta) / Gamma(k, rate) -> Gamma(alpha - k + 1, beta - rate)
+
+        For the conjugate q(I), alpha = k + sum(c g) and beta = rate + sum(p),
+        so the result is Gamma(1 + sum(c g), sum(p)) and does not depend on the
+        atoms or on sigma_A at all. That is what careless and phenix must
+        receive: the working-set intensities otherwise carry F_calc and bias
+        R-work low. Rows where beta <= rate keep the posterior and are flagged
+        in `deconv_floored`, as in the base class.
+        """
+        from integrator.model.integrators.base_integrator import _DECONVOLVED_KEYS
+
+        if not (set(_DECONVOLVED_KEYS) & set(self.predict_keys)):
+            return
+        qi = forward_out.get("qi")
+        prior = self.__dict__.get("_prior")
+        if qi is None or not hasattr(qi, "concentration") or prior is None:
+            raise RuntimeError(
+                "svae_refinement's deconvolved export needs the Gamma q(I) and "
+                "the sigma_A prior of the same forward pass"
+            )
+        alpha = qi.concentration.reshape(-1)
+        beta = qi.rate.reshape(-1)
+        k, lam = (t.reshape(-1).to(alpha) for t in prior)
+        rate = beta - lam
+        floored = rate <= 0
+        conc_like = torch.where(floored, alpha, torch.clamp(alpha - k + 1.0, min=1e-3))
+        rate_like = torch.where(floored, beta, rate)
+        forward_out["i_deconv"] = conc_like / rate_like
+        forward_out["var_deconv"] = conc_like / rate_like.pow(2)
+        forward_out["deconv_floored"] = floored.to(alpha.dtype)
 
     def _step(self, batch, step: Literal["train", "val"]):
         out = super()._step(batch, step)

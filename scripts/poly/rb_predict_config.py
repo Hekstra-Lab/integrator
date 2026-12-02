@@ -27,6 +27,10 @@ KEY_SETS = {
     "rb": RB_KEYS,
     "gate": ("signal_prob", "qp_mean", "d"),
     "both": RB_KEYS + ("signal_prob", "qp_mean", "d"),
+    # q(I) with its prior divided out, for --deconv-export; for
+    # svae_refinement that prior is sigma_A, and the divided result carries
+    # no F_calc
+    "deconv": ("i_deconv", "var_deconv", "deconv_floored"),
 }
 
 # Values that mean "this behaviour is off". An argument the current code no

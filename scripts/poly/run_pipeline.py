@@ -119,6 +119,23 @@ def parse_args():
         help="careless config 1-6; overrides the pipeline config",
     )
     p.add_argument(
+        "--predict-env", default=None,
+        help="micromamba env for the predict step, overriding predict.env. "
+             "svae_refinement needs integrator-sfc, which carries SFC_Torch.",
+    )
+    p.add_argument(
+        "--predict-export", choices=("deconv", "rb", "lc"), default=None,
+        help="which intensity the MTZ carries: --deconv-export, --rb-export or "
+             "--lc-export of integrator.predict. Default: the posterior "
+             "(qi_mean, qi_var), the existing behaviour.",
+    )
+    p.add_argument(
+        "--predict-config", type=Path, default=None,
+        help="predict with this config instead of the run's config_log.yaml, "
+             "e.g. one from rb_predict_config.py that adds the predict_keys "
+             "an export needs.",
+    )
+    p.add_argument(
         "--phenix-dmin", type=float, default=None,
         help="refine only to this resolution, in both passes. For putting "
              "a model and a reference whose merges reach different limits "
@@ -312,6 +329,10 @@ def step_predict(cfg, run_dir, dry):
     """integrator.predict over the selected checkpoints, writing MTZs."""
     pcfg = cfg.get("predict", {})
     base = ["--write-mtz"] if pcfg.get("write_mtz", True) else []
+    if pcfg.get("export"):
+        base.append(f"--{pcfg['export']}-export")
+    if pcfg.get("config"):
+        base += ["--config", str(pcfg["config"])]
     try:
         ckpts = checkpoints_for(run_dir, pcfg.get("epoch", "last"))
     except (OSError, KeyError):
@@ -700,6 +721,13 @@ def main():
 
     if args.phenix_dmin is not None:
         cfg.setdefault("phenix", {})["d_min"] = args.phenix_dmin
+    pcfg_over = cfg.setdefault("predict", {})
+    if args.predict_env is not None:
+        pcfg_over["env"] = args.predict_env
+    if args.predict_export is not None:
+        pcfg_over["export"] = args.predict_export
+    if args.predict_config is not None:
+        pcfg_over["config"] = str(args.predict_config.resolve())
 
     # A chain that scaled outside this pipeline has no run directory to
     # resolve, so `--out-base` names the careless output itself.
