@@ -140,6 +140,16 @@ def parse_args():
              "an export needs.",
     )
     p.add_argument(
+        "--phenix-eff1", type=Path, default=None,
+        help="pass-1 eff in place of phenix.eff1, e.g. the I-column variant "
+             "(reference_data/*_fixedfree_I.eff) for refining a merged MTZ on its "
+             "intensities as well as its amplitudes; pair with --refine-tag.",
+    )
+    p.add_argument(
+        "--phenix-eff2", type=Path, default=None,
+        help="pass-2 eff in place of phenix.eff2 (see --phenix-eff1).",
+    )
+    p.add_argument(
         "--phenix-dmin", type=float, default=None,
         help="refine only to this resolution, in both passes. For putting "
              "a model and a reference whose merges reach different limits "
@@ -725,6 +735,10 @@ def main():
 
     if args.phenix_dmin is not None:
         cfg.setdefault("phenix", {})["d_min"] = args.phenix_dmin
+    if args.phenix_eff1 is not None:
+        cfg.setdefault("phenix", {})["eff1"] = str(args.phenix_eff1.resolve())
+    if args.phenix_eff2 is not None:
+        cfg.setdefault("phenix", {})["eff2"] = str(args.phenix_eff2.resolve())
     pcfg_over = cfg.setdefault("predict", {})
     if args.predict_env is not None:
         pcfg_over["env"] = args.predict_env
