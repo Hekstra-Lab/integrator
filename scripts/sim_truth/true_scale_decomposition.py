@@ -199,7 +199,7 @@ def main() -> None:
     rows = []
     for name, terms in stages:
         beta, r = fit(y, [g[k] for k in terms])
-        coefs = dict(zip(terms, beta[1:]))
+        coefs = dict(zip(terms, beta[1:], strict=True))
         rows.append({"dataset": a.dataset, "stage": name, "rms_resid": r.std(),
                      "frac_var_explained": 1 - r.var() / y.var(), **{f"exp_{k}": v for k, v in coefs.items()}})
     phys_terms = [g[k] for k in ("spectrum", "lambda", "lorentz", "polarisation", "solid_angle")]
@@ -220,7 +220,9 @@ def main() -> None:
         spec = ChebyshevSpectrum(degree=len(c) - 1, lambda_min=lo, lambda_max=hi)
         with torch.no_grad():
             spec.c.copy_(c)
-            log_g = spec.get_log_G(torch.as_tensor(t["lam_mean"].to_numpy(), dtype=torch.float32)).numpy()
+            log_g = spec.get_log_G(torch.as_tensor(t["lam_mean"].to_numpy().copy(), dtype=torch.float32)).numpy()
+        if demean is not None:
+            log_g = demean(log_g)
         dev = (log_g - log_g.mean()) - (y - y.mean())
         rows.append({"dataset": a.dataset, "stage": "learned G(lambda)", "rms_resid": dev.std(),
                      "frac_var_explained": 1 - dev.var() / y.var(),
