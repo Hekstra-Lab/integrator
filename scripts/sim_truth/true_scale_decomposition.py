@@ -22,7 +22,10 @@ fitted exponents:
                   part no term above explains
 
 so the scale model can be built from the terms that carry the variance, with the
-exponents the simulator used. Observations with i_true below --min-itrue are left
+exponents the simulator used. With --within-reflection each reflection's mean is
+removed first, leaving the part of log s that differs between observations of one
+reflection -- what a merging scale must explain; a factor of h alone (the d^2 in a
+Laue Lorentz factor) drops out there, because the merged I_h absorbs it. Observations with i_true below --min-itrue are left
 out: they sit at the band edges, where log s is dominated by the edge cut-off.
 
 With --checkpoint, a trained merging run's LaueSpectralScale G(lambda) is evaluated
@@ -71,7 +74,8 @@ def load_observations(truth_table: Path, truth_mtz: Path, min_itrue: float) -> p
     F = np.array([f_true(tuple(a), p) for a, p in zip(asu.tolist(), plus, strict=True)])
     cell = gt.cell
     d = np.array([cell.calculate_d(list(map(int, r))) for r in hkl])
-    t = t.with_columns(F=pl.Series(F), d=pl.Series(d))
+    t = t.with_columns(F=pl.Series(F), d=pl.Series(d), ah=pl.Series(asu[:, 0]), ak=pl.Series(asu[:, 1]),
+                       al=pl.Series(asu[:, 2]), plus=pl.Series(plus))
     t = t.filter(pl.col("F").is_not_nan() & (pl.col("F") > 0))
     return t.with_columns(log_s=(pl.col("i_true").log() - 2.0 * pl.col("F").log()))
 
@@ -140,6 +144,10 @@ def main() -> None:
     ap.add_argument("--checkpoint", type=Path, default=None, help="a merging run's checkpoint with a LaueSpectralScale")
     ap.add_argument("--lambda-range", type=float, nargs=2, default=None, help="the scale's lambda_min, lambda_max")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--within-reflection", action="store_true",
+                    help="subtract each reflection's mean (Friedel-separate) from log s and from every "
+                         "term first: the variance a merging scale has to explain, since a factor that "
+                         "depends only on h is absorbed by the merged I_h")
     a = ap.parse_args()
 
     phys = yaml.safe_load(a.physics.read_text())
@@ -148,11 +156,32 @@ def main() -> None:
     shot = t["shot"].to_numpy()
     _, shot_idx = np.unique(shot, return_inverse=True)
     onehot = np.eye(shot_idx.max() + 1)[shot_idx][:, 1:]
-    print(f"{len(t):,} observations with i_true >= {a.min_itrue}; sd(log s) {y.std():.3f}")
+    demean = None
+    if a.within_reflection:
+        key = t.select(pl.struct("ah", "ak", "al", "plus").rank("dense").alias("g"))["g"].to_numpy() - 1
+        cnt = np.bincount(key)
+        keep = cnt[key] > 1
+        t, key, onehot, shot_idx = t.filter(pl.Series(keep)), key[keep], onehot[keep], shot_idx[keep]
+        _, key = np.unique(key, return_inverse=True)
+        cnt = np.bincount(key)
+
+        def demean(v):
+            v = np.asarray(v, dtype=float)
+            if v.ndim == 1:
+                return v - (np.bincount(key, v) / cnt)[key]
+            return np.column_stack([demean(c) for c in v.T])
+
+        y = demean(t["log_s"].to_numpy())
+        onehot = demean(onehot)
+    print(f"{len(t):,} observations with i_true >= {a.min_itrue}"
+          + (" in reflections seen more than once, reflection means removed" if demean else "")
+          + f"; sd(log s) {y.std():.3f}")
 
     best = None
     for axis in ("as_given", "swapped"):
         g = geometry(t, phys, a.spectrum, axis)
+        if demean is not None:
+            g = {k: demean(v) for k, v in g.items()}
         _, r = fit(y, [g["spectrum"], g["lambda"], g["lorentz"], g["polarisation"]])
         if best is None or r.std() < best[1]:
             best = (axis, r.std(), g)
