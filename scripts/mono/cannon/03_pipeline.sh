@@ -30,6 +30,16 @@
 #   RUN_DIR=/scratch/.../mono_hewl9b7c ./03_pipeline.sh
 #   SCORE_EPOCHS=every:5 ./03_pipeline.sh /scratch/.../mono_hewl9b7c
 #   MERGED=1 SCORE_EPOCHS=every:5 ./03_pipeline.sh /scratch/.../svae_difference
+#
+# Two further options for MERGED=1, both off by default:
+#
+#   SKIP_PREDICT=1   reuse the merged.mtz files predict already wrote (no GPU)
+#   ICE_RANGE="LO HI"  write each merged.mtz without the reflections in
+#                    LO <= d <= HI (scripts/postprocess_merged.py --ice-range)
+#                    to epoch_*/noice/merged.mtz and score those instead;
+#                    phenix and the peaks land in epoch_*/noice/phenix_*.
+#
+#   MERGED=1 SKIP_PREDICT=1 ICE_RANGE="1.34 1.42" ./03_pipeline.sh /scratch/.../svaemerge
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./env.sh
@@ -37,6 +47,8 @@ source ./env.sh
 RUN_DIR="${RUN_DIR:-${1:?Usage: RUN_DIR=<run> ./03_pipeline.sh  (or pass it as \$1)}}"
 SCORE_EPOCHS="${SCORE_EPOCHS:-last}"
 MERGED="${MERGED:-0}"
+SKIP_PREDICT="${SKIP_PREDICT:-0}"
+ICE_RANGE="${ICE_RANGE:-}"
 
 source "$MAMBA_SH"
 micromamba activate "$ENV_TRAIN"
@@ -46,11 +58,33 @@ mapfile -t ckpts < <(python -m integrator.utils.checkpoints "$RUN_DIR" --scope "
 
 if [[ "$MERGED" == "1" ]]; then
     echo "===== merged MTZ ($SCORE_EPOCHS -> ${#ckpts[@]} checkpoint(s)) ====="
-    for ckpt in "${ckpts[@]}"; do
-        echo "--- $(basename "$ckpt") ---"
-        python -m integrator.cli.pred -v --run-dir "$RUN_DIR" --ckpt "$ckpt" \
-            --write-merged-mtz merged.mtz
-    done
+    if [[ "$SKIP_PREDICT" != "1" ]]; then
+        for ckpt in "${ckpts[@]}"; do
+            echo "--- $(basename "$ckpt") ---"
+            python -m integrator.cli.pred -v --run-dir "$RUN_DIR" --ckpt "$ckpt" \
+                --write-merged-mtz merged.mtz
+        done
+    fi
+    if [[ -n "$ICE_RANGE" ]]; then
+        read -r ice_lo ice_hi <<< "$ICE_RANGE"
+        pred_dir=$(python -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["predictions_dir"])' "$RUN_DIR/run_paths.yaml")
+        for mtz in "$pred_dir"/epoch_*/merged.mtz; do
+            out="$(dirname "$mtz")/noice/merged.mtz"
+            mkdir -p "$(dirname "$out")"
+            python "$INTEGRATOR_ROOT/scripts/postprocess_merged.py" \
+                --learned-mtz "$mtz" --ice-range "$ice_lo" "$ice_hi" --out "$out"
+            for columns in intensity amplitude; do
+                cfg="$(dirname "$out")/dials_phenix_cfg_merged_${columns}.yaml"
+                python "$INTEGRATOR_ROOT/scripts/mono/post_config.py" \
+                    --run-dir "$RUN_DIR" --process-cfg "$PROCESS_CFG" \
+                    --merged --merged-mtz "$out" --columns "$columns" --out "$cfg"
+                python "$INTEGRATOR_ROOT/scripts/mono/process_single.py" \
+                    --config "$cfg" --index 0 --merged
+            done
+        done
+        echo "===== done (ice range $ICE_RANGE removed): $RUN_DIR ====="
+        exit 0
+    fi
     for columns in intensity amplitude; do
         cfg="$RUN_DIR/dials_phenix_cfg_merged_${columns}.yaml"
         python "$INTEGRATOR_ROOT/scripts/mono/post_config.py" \
