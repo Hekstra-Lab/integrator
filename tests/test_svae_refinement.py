@@ -41,6 +41,7 @@ def _cfg(tmp_path, name="svae_refinement", integrator=None, loss=None):
         "bulk_solvent": True,
         "kl_atom_weight": 1e-5,
         "atom_lr": 1e-4,
+        "atom_anisou": "drop",
     }
     args.update(integrator or {})
     loss_args = {
@@ -270,6 +271,19 @@ def test_the_deconvolved_export_does_not_depend_on_the_prior(fresh):
     assert ok.float().mean() > 0.9
     assert torch.allclose(a["i_deconv"][ok], b["i_deconv"][ok], rtol=1e-4)
     assert torch.allclose(a["var_deconv"][ok], b["var_deconv"][ok], rtol=1e-4)
+
+
+@pytest.mark.parametrize("anisou,moves", [("drop", True), ("keep", False)])
+def test_the_b_posterior_reaches_f_calc_only_without_anisou(tmp_path, anisou, moves):
+    """shaken_7lvc_noh.pdb has ANISOU for every atom; with them kept, B is inert."""
+    m = construct_integrator(_cfg(tmp_path, integrator={"atom_anisou": anisou}))
+    assert m.atoms.n_anisou == m.atoms.atom_pos_mu.shape[0]
+    with torch.no_grad():
+        f0 = m.atoms.f_sq().clone()
+        m.atoms.atom_raw_sigma.add_(0.2)
+        f1 = m.atoms.f_sq()
+    rel = float(((f1 - f0).abs() / f0.clamp_min(1e-6)).median())
+    assert (rel > 1e-2) == moves
 
 
 def test_an_observation_beyond_dmin_raises(model):

@@ -96,7 +96,17 @@ class SVAERefinementIntegrator(SVAEBackgroundIntegrator):
             k_sol_init=cfg.k_sol_init,
             B_sol_init=cfg.B_sol_init,
             atom_sigma_prior=cfg.atom_sigma_prior,
+            anisou=cfg.atom_anisou,
         )
+        if self.atoms.n_anisou and cfg.atom_anisou == "keep":
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "%d of %d atoms in %s carry ANISOU records, so SFcalculator "
+                "uses their fixed anisotropic B and the refined B posterior has "
+                "no effect on them; set atom_anisou: drop to refine B.",
+                self.atoms.n_anisou, self.atoms.atom_pos_mu.shape[0], cfg.pdb_path,
+            )
         self.kl_atom_weight = cfg.kl_atom_weight
         self.atom_lr = cfg.atom_lr if cfg.atom_lr is not None else self.lr
 

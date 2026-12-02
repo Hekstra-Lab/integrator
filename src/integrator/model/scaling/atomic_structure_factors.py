@@ -51,6 +51,7 @@ class AtomicStructureFactors(nn.Module):
         B_sol_init: float = 46.0,
         atom_sigma_prior: float | None = None,
         n_shells: int = 20,
+        anisou: str = "keep",
     ):
         super().__init__()
         cls = _anomalous_sfcalculator_cls()
@@ -63,6 +64,22 @@ class AtomicStructureFactors(nn.Module):
         )
         self.sfcalc.inspect_data()
         self.anomalous = anomalous
+
+        # SFcalculator uses an atom's isotropic B only where its ANISOU matrix
+        # is all zeros. A PDB with ANISOU records (shaken_7lvc_noh.pdb has one
+        # for every atom) therefore fixes the Debye-Waller factor at the file's
+        # anisotropic values and leaves the refined B posterior with no effect
+        # on F_calc. `drop` zeros the matrices so the isotropic B is used, as
+        # the Gaussian position posterior assumes; `keep` is SFcalculator's
+        # behaviour and the default, so a run trained with it rebuilds the same.
+        aniso = self.sfcalc.atom_aniso_uw
+        has_aniso = ~torch.all(torch.all(aniso == 0.0, dim=-1), dim=-1)
+        self.n_anisou = int(has_aniso.sum())
+        if anisou == "drop":
+            self.sfcalc.atom_aniso_uw = torch.zeros_like(aniso)
+        elif anisou != "keep":
+            raise ValueError(f"anisou must be 'keep' or 'drop', got {anisou!r}")
+        self.anisou = anisou
 
         pos = self.sfcalc.atom_pos_orth.detach().clone()
         b = self.sfcalc.atom_b_iso.detach().clone().clamp(min=0.5)

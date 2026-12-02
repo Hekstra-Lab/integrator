@@ -874,6 +874,11 @@ class IntegratorCfg:
     sigma_a_init: float = 0.8
     rfree_mtz_path: str | None = None
     rfree_flag_value: int = 1
+    # `svae_refinement` only. SFcalculator ignores the isotropic B of any atom
+    # with an ANISOU record, so the refined B posterior has no effect on those
+    # atoms; `drop` zeros the ANISOU matrices at build time so it does. `keep`
+    # is SFcalculator's own behaviour.
+    atom_anisou: str = "keep"
 
     def __post_init__(self):
         if self.data_dim not in ("2d", "3d"):
