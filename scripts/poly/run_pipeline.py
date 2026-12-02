@@ -879,7 +879,7 @@ def step_model(cfg, run_dir: Path, merged: Path, work_dir: Path, dry) -> None:
        pass 2, through pass 2's eff with zero macro-cycles: bulk solvent and
        scale are fitted, the model is not moved, so R-work and R-free are the
        model's own, and a RESULT line (`metrics.emit_result`) records them as
-       variant `own_atoms`;
+       `<run>_own_atoms`, variant F;
     3. with `model.truth` (a simulation's true model), the starting model, the
        run's atoms and phenix's pass-2 model are each compared with it by
        `score_models_vs_truth.py` into `<work_dir>/model/models_vs_truth.csv`.
@@ -928,7 +928,9 @@ def step_model(cfg, run_dir: Path, merged: Path, work_dir: Path, dry) -> None:
         logs = sorted(score_dir.glob("*_[0-9]*.log"))
         res = metrics.refinement_from_phenix_log(logs[-1]) if logs else None
         if res:
-            print(metrics.emit_result(name, "own_atoms", res["r_work"], res["r_free"]))
+            # the variant is the refined column (careless's merge is refined on F);
+            # that these are the run's own atoms is in the label
+            print(metrics.emit_result(f"{name}_own_atoms", "F", res["r_work"], res["r_free"]))
         else:
             print(f"step model: no phenix result under {score_dir}")
 
