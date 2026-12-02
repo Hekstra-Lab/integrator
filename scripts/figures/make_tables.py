@@ -1249,10 +1249,18 @@ def table_sim_datsimx() -> None:
                   f"no PSF, ADC offset {nz['adc']}; seed = shot number", f"\\texttt{{braggaddnoise}} (nanoBragg noise {code['nanoBragg_noise']})"),
         ("code", f"datsimx {code['datsimx']['commit'][:8]}, easyBragg {code['easyBragg']['commit'][:8]}", "row manifest"),
     ]
-    t = Table([{"setting": r[0], "value": r[1], "source": r[2]} for r in rows])
+    group = {"structure": "crystal", "structure factors": "crystal", "mosaic spread (FWHM)": "crystal",
+             "mosaic domains": "crystal", "unit cells per domain": "crystal", "crystal size": "crystal",
+             "spectrum": "beam", "spectrum samples": "beam", "flux": "beam", "beam divergence": "beam",
+             "polarization fraction": "beam", "background": "beam", "exposures": "detector and exposure",
+             "detector": "detector and exposure", "detector distance": "detector and exposure",
+             "pixel oversampling": "detector and exposure", "noise": "noise", "code": "code"}
+    order = ["crystal", "beam", "detector and exposure", "noise", "code"]
+    rows = sorted(rows, key=lambda r: order.index(group[r[0]]))
+    t = Table([{"group": group[r[0]], "setting": r[0], "value": r[1], "source": r[2]} for r in rows], group_by="group")
     t.column("setting", label="setting")
-    t.column("value", label="value")
-    t.column("source", label="where it is set")
+    t.column("value", label="value", align=r">{\raggedright\arraybackslash}p{7.2cm}")
+    t.column("source", label="where it is set", align=r">{\raggedright\arraybackslash}p{3.6cm}")
     write(t, "sim_datsimx_settings",
           "Simulation settings of the four datsimx datasets, which differ only in mosaic spread. "
           "datsimx renders each still with nanoBragg (easyBragg, CUDA) without noise, writing the "
