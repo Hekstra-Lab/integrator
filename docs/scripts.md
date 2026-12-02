@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-359 scripts.
+362 scripts.
 
 ## Start here
 
@@ -168,6 +168,7 @@ per job, and it lives in the repo".
 | `figures/dump_encoder_health.py` | Is the profile encoder alive? Dead-unit fractions over training. |
 | `figures/dump_heldout_score.py` | Score a profile on pixels it was not allowed to see. |
 | `figures/dump_profile_maps.py` | The profile each model draws, overall and by detector region. |
+| `figures/dump_refinement_trajectory.py` | The atomic model of an svae_refinement run over training, as PDBs and a table. |
 | `figures/encoder_health.sbatch` | Measure whether the profile encoder is alive, over training. |
 | `figures/explore_profile_model.py` | See a trained streak profile model at work: the profile it predicts for any detector position and wavelength. |
 | `figures/fig_architecture_diagrams.py` | Architecture diagrams of the integrators, profile models, encoders, exports and the planned joint model. |
@@ -183,6 +184,7 @@ per job, and it lives in the repo".
 | `figures/fig_profile_gate_examples.py` | One reflection per row: the counts, the profile drawn for it, the gate. |
 | `figures/fig_profile_shape.py` | Does a profile model follow the spot shape of the reflections beside it? |
 | `figures/fig_profile_truth_examples.py` | Shoeboxes of the datsimx sims beside their true profile and each arm's predicted profile and gate. |
+| `figures/fig_refinement_pymol.py` | PyMOL renders of an svae_refinement run's atomic model moving over training. |
 | `figures/fig_sim_crps.py` | CRPS of each integrator's exported intensities against the simulation's true intensity, by true-intensity bin. |
 | `figures/fig_sim_diagnostics.py` | Integrator, merging and refinement diagnostics for the mos010 careless -> phenix arms, as large-panel PDFs. |
 | `figures/fig_sim_image.py` | Simulated Laue shots side by side: whole detector (block means) and a full-resolution crop. |
@@ -197,6 +199,7 @@ per job, and it lives in the repo".
 | `figures/fig_sim_profile_efficiency.py` | Efficiency of each method's profile against the truth-profile fit, one column per mosaic spread. |
 | `figures/fig_sim_profile_models.py` | Spot profiles of each profile model beside the true profile, by resolution shell (rows) and model (columns). |
 | `figures/fig_sim_profile_params.py` | Learned profile parameters of trained runs: the K-component widths and weights against geometry, and residual bases. |
+| `figures/fig_sim_refinement_trajectory.py` | svae_refinement's atomic model over training: distance to the true model, sigma_A and k_sol by epoch. |
 | `figures/fig_sim_sampling.py` | Noiseless datsimx spots at each (enSteps, mosDoms) sampling, one figure per mosaic spread. |
 | `figures/fig_sim_sbc.py` | Simulation-based calibration of trained runs: ECDF of the PIT values minus the uniform, with simultaneous 95 % bands. |
 | `figures/fig_sim_shoeboxes.py` | Example shoeboxes of several simulated datasets, one row per dataset, columns at the same laue I/sigma. |

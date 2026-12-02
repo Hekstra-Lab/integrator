@@ -233,3 +233,11 @@ reflections are.
 The numbers behind the LaTeX tables are not here but in
 `docs/tables/data/`, written by `scripts/figures/make_tables.py` from the
 pulled DIALS logs rather than on the cluster.
+
+## `refinement_trajectory/`
+
+The atomic model of the `svae_refinement` runs over training, from `scripts/figures/dump_refinement_trajectory.py` (`pull_figdata.sh refine_traj`).
+`trajectory_<method>.pdb` holds one MODEL per checkpoint, MODEL 1 being the starting model, with the refined $B = 8\pi^2\sigma^2$ in the B column and the distance $|x - x_\mathrm{true}|$ to the true atom in the occupancy column; `truth.pdb` is the true model on the same atoms.
+`refinement_trajectory.csv` has one row per (`method`, `epoch`), epoch $-1$ being the start, with `dataset`, `rmsd_truth`, `rmsd_truth_protein`, `shift_start`, `b_mean`, `sigma_a_s0`, `sigma_a_mid`, `sigma_a_smax`, `k_sol`, `B_sol`, `s_sq_max`.
+Drawn by `fig_sim_refinement_trajectory.py` and, as PyMOL renders, by `fig_refinement_pymol.py` (`render_all.sh simrefine`).
+

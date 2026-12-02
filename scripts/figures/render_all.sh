@@ -57,7 +57,7 @@ if [ ${#want[@]} -eq 0 ]; then
   if [ -n "$TEMPLATE" ]; then
     want=(ccsym pdz2 refine basis basiscmp cost)
   else
-    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050 simpresent simcomet simgeneration)
+    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050 simpresent simcomet simgeneration simrefine)
   fi
 fi
 has() { printf '%s\n' "${want[@]}" | grep -qx "$1"; }
@@ -379,6 +379,16 @@ if has simwindow050 && [ -f "$DATA/sim_downstream_mos050_41/downstream_careless_
   done
 fi
 has simprofile && ls "$DATA"/profile_truth_examples_*.npz >/dev/null 2>&1 && step simprofile "${PY[@]}" scripts/figures/fig_profile_truth_examples.py
+# svae_refinement's atomic model over training, rendered with PyMOL (its own env, not figtex)
+PYMOL_PY=${PYMOL_PY:-$HOME/micromamba/envs/pymol/bin/python}
+has simrefine && [ -f "$DATA/refinement_trajectory/refinement_trajectory.csv" ] && \
+  step simrefine "${PY[@]}" scripts/figures/fig_sim_refinement_trajectory.py
+if has simrefine && [ -x "$PYMOL_PY" ]; then
+  for f in "$DATA"/refinement_trajectory/trajectory_*.pdb; do [ -f "$f" ] || continue
+    m=$(basename "$f" .pdb); m=${m#trajectory_}
+    step simrefine "$PYMOL_PY" scripts/figures/fig_refinement_pymol.py --method "$m"
+  done
+fi
 has simprofile && ls "$DATA"/profile_truth_examples_*.npz >/dev/null 2>&1 && step simprofile "${PY[@]}" scripts/figures/fig_profile_truth_examples.py --minimal
 # simulation-based calibration, one directory per scored run (scripts/sim_truth/sbc_ranks.py)
 has simsbc && ls "$DATA"/sbc/*/sbc_ecdf.csv >/dev/null 2>&1 && step simsbc "${PY[0]}" "${PY[1]}" --with "arviz<1" "${PY[@]:2}" scripts/figures/fig_sim_sbc.py --src "$DATA"/sbc/*/

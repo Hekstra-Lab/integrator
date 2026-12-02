@@ -46,6 +46,9 @@ mkdir -p "$DEST"
 # laue_stages                reflections surviving each laue-dials stage, four mosaic rows
 # hewl1118_profiles          profile_maps_hewl1118.npz and laue-dials' profiles
 #                            reduced to its reflections and regions
+# refine_traj                dump_refinement_trajectory.py over the svae_refinement
+#                            runs: per-checkpoint PDBs and refinement_trajectory.csv
+#                            (atom RMSD to the true 7LVC, sigma_A, k_sol)
 want=("$@")
 [ ${#want[@]} -eq 0 ] && want=(mono scatter profile_shape profile_anisotropy dials_logs arm_metrics)
 
@@ -212,7 +215,9 @@ if has intensities; then
   # scatter. The parquets are gigabytes and the table is four columns, so
   # the reduction happens on the cluster as everything else does.
   PJ=${PDZ2_JOB:-$S/jobs/pdz2figs_1118}
-  ARMS=${INTENSITY_ARMS:-$S/gate_arch/hewl1118_svae $S/gate_arch/hewl1118_svae_bg $S/gate_arch/hewl1118_svae_calib}
+  # every gate architecture that has predicted, found rather than listed,
+  # so an arm added later is picked up without editing this
+  ARMS=${INTENSITY_ARMS:-$(ssh cannon "ls -d $S/gate_arch/hewl1118_svae*/ 2>/dev/null | tr '\n' ' '")}
   echo "intensities <- $ARMS"
   ssh cannon "git -C $REPO pull -q" || exit 1
   ssh cannon "DATASET=${INTENSITY_DATASET:-hewl_1118} $P $REPO/scripts/figures/tidy_intensities.py \
@@ -422,6 +427,19 @@ if has hewl1118_profiles; then
   else
     echo "hewl1118_profiles: no laue-dials profiles yet ($LM/laue_profiles_main.npz or ${LM}_subset/laue_profiles_subset.npz)"
   fi
+fi
+
+if has refine_traj; then
+  # the svae_refinement runs' atomic model over training; run with the
+  # integrator-sfc interpreter, which carries SFC_Torch's checkpoint keys' code
+  PF=$S/sims/paper_full/mos005; T=$PF/figdata_svaeref/trajectory
+  PSFC=/n/lab_storage/hekstra_lab/people/aldama/micromamba/envs/integrator-sfc/bin/python
+  RUNS=${REFINE_RUNS:-"svaeref=$S/integrator_runs/svaeref_mos005_geom_both svaeref_isoB=$S/integrator_runs/svaeref_mos005_geom_both_isoB"}
+  ssh cannon "git -C $REPO pull -q && cd $REPO && $PSFC scripts/figures/dump_refinement_trajectory.py $RUNS \
+    --start reference_data/shaken_7lvc_noh.pdb --truth reference_data/7lvc.pdb \
+    --dataset mos005_pc_m0_default --out $T" || exit 1
+  mkdir -p "$DEST/refinement_trajectory"
+  scp -q "cannon:$T/*.pdb" "cannon:$T/refinement_trajectory.csv" "$DEST/refinement_trajectory/" && echo "refine_traj <- $T"
 fi
 
 ls -la "$DEST"
