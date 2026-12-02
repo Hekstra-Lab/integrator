@@ -31,6 +31,10 @@ KEY_SETS = {
     # svae_refinement that prior is sigma_A, and the divided result carries
     # no F_calc
     "deconv": ("i_deconv", "var_deconv", "deconv_floored"),
+    # both of the above in one pass: the deconvolved MTZ plus the parquet
+    # columns the sim reducers read (dump_profile_truth_examples.py)
+    "both_deconv": RB_KEYS + ("signal_prob", "qp_mean", "d")
+    + ("i_deconv", "var_deconv", "deconv_floored"),
 }
 
 # Values that mean "this behaviour is off". An argument the current code no
