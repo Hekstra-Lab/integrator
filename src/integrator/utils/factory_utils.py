@@ -618,6 +618,7 @@ def construct_integrator(
     for path_key in (
         "pdb_path",
         "asu_id_to_hkl_path",
+        "rfree_mtz_path",
         "scaling_init_from_wilson",
         "init_from_checkpoint",
     ):

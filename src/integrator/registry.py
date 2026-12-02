@@ -59,6 +59,9 @@ from integrator.model.integrators.svae_gate_integrators import (
 )
 from integrator.model.integrators.svae_collapsed_integrator import SVAECollapsedIntegrator
 from integrator.model.integrators.svae_per_sample_integrator import SVAEPerSampleIntegrator
+from integrator.model.integrators.svae_refinement_integrator import (
+    SVAERefinementIntegrator,
+)
 from integrator.model.loss import (
     AmplitudeWilsonLoss,
     GlobalPriorLoss,
@@ -116,6 +119,7 @@ REGISTRY = {
         # run already on disk keeps the architecture it trained with
         "svae_conjugate": SVAEConjugateIntegrator,
         "svae_bg": SVAEBackgroundIntegrator,
+        "svae_refinement": SVAERefinementIntegrator,
         "svae_calib": SVAECalibIntegrator,
         "svae_per_sample": SVAEPerSampleIntegrator,
         "svae_collapsed": SVAECollapsedIntegrator,

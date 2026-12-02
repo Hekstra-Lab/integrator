@@ -16,6 +16,7 @@
 #   sbatch scripts/poly/train.slurm
 #   CONFIG=configs/poly/hewl1118_poly.yaml EPOCHS=100 sbatch scripts/poly/train.slurm
 #   WB_PROJECT=poly_laue sbatch scripts/poly/train.slurm
+#   EPOCHS=2 SUBSET_SIZE=20000 sbatch scripts/poly/train.slurm   # a short test run
 #   RUN_PIPELINE=1 sbatch scripts/poly/train.slurm   # chain predict->careless->phenix->peaks
 #   SRC=/path/to/checkout/src sbatch scripts/poly/train.slurm   # pin the source tree
 #
@@ -95,6 +96,8 @@ fi
 
 args=(--config "$CONFIG" --run-dir "$run_dir" -v)
 [[ -n "$EPOCHS" ]]     && args+=(--max-epochs "$EPOCHS")
+# a short test run on N shoeboxes; unset trains on all of them
+[[ -n "${SUBSET_SIZE:-}" ]] && args+=(--subset-size "$SUBSET_SIZE")
 [[ -n "$WB_PROJECT" ]] && args+=(--wb-project "$WB_PROJECT")
 [[ "$FIGURES" == "1" ]] && args+=(--figures)
 

@@ -864,6 +864,17 @@ class IntegratorCfg:
     k_sol_init: float = 0.35
     B_sol_init: float = 46.0
 
+    # `svae_refinement` only. The intensity prior is the sigma_A distribution
+    # of |E_obs|^2 given the atomic model's |E_c|^2, with sigma_A(s^2) a
+    # Chebyshev series of this degree under a sigmoid, starting flat at
+    # sigma_a_init. Reflections flagged free in rfree_mtz_path (column
+    # R-free-flags equal to rfree_flag_value) keep the Wilson prior, so the
+    # atoms never see them; unflagged reflections are working.
+    sigma_a_degree: int = 3
+    sigma_a_init: float = 0.8
+    rfree_mtz_path: str | None = None
+    rfree_flag_value: int = 1
+
     def __post_init__(self):
         if self.data_dim not in ("2d", "3d"):
             raise ValueError(
