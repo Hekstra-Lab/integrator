@@ -709,6 +709,11 @@ def step_peaks(cfg, refine2: Path, merged: Path, dry) -> None:
 
     if pcfg.get("ccanom", True):
         xval = merged.with_name(merged.name.replace("_0.mtz", "_xval_0.mtz"))
+        if not dry and not xval.exists():
+            # a merge careless did not make (a model that merges internally) has
+            # no half-dataset file, and CCanom needs one
+            print(f"ccanom   : skipped, no {xval.name} beside {merged.name}")
+            return
         ccanom = (
             f"careless.ccanom {xval} "
             f"-o {out_dir / 'ccanom.csv'} -i {out_dir / 'ccanom.png'}"
