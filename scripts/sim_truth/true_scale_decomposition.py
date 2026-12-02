@@ -58,8 +58,8 @@ def load_observations(truth_table: Path, truth_mtz: Path, min_itrue: float) -> p
     plus = isym % 2 == 1
     gtr = gt.reset_index()
     keys = [tuple(r) for r in gtr[["H", "K", "L"]].to_numpy()]
-    fp = dict(zip(keys, gtr["F(+)"].to_numpy(dtype=float)))
-    fm = dict(zip(keys, gtr["F(-)"].to_numpy(dtype=float)))
+    fp = dict(zip(keys, gtr["F(+)"].to_numpy(dtype=float), strict=True))
+    fm = dict(zip(keys, gtr["F(-)"].to_numpy(dtype=float), strict=True))
 
     def f_true(a, is_plus):
         # the observed mate's column, falling back to the other for centrics,
@@ -68,7 +68,7 @@ def load_observations(truth_table: Path, truth_mtz: Path, min_itrue: float) -> p
         v = first.get(a, np.nan)
         return second.get(a, np.nan) if np.isnan(v) else v
 
-    F = np.array([f_true(tuple(a), p) for a, p in zip(asu.tolist(), plus)])
+    F = np.array([f_true(tuple(a), p) for a, p in zip(asu.tolist(), plus, strict=True)])
     cell = gt.cell
     d = np.array([cell.calculate_d(list(map(int, r))) for r in hkl])
     t = t.with_columns(F=pl.Series(F), d=pl.Series(d))
