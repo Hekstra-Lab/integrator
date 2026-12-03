@@ -354,6 +354,8 @@ if has simpose && [ -f "$DATA/pose_mos010/downstream_refine.csv" ]; then
     step simpose "${PY[@]}" scripts/figures/fig_profile_truth_examples.py --data "$DATA/profile_truth_examples_$2.npz" --extra "$E" \
       --minimal --minimal-arms "laue_integrate=laue-dials,t0=geometry profile,pose=pose profile" --tag pose
     step simpose "${PY[@]}" scripts/figures/fig_profile_truth_examples.py --data "$DATA/profile_truth_examples_$2.npz" --extra "$E" \
+      --minimal --minimal-arms "laue_integrate=laue-dials,svae_bg=learned profile,t0=geometry profile,pose=pose profile" --tag pose_all
+    step simpose "${PY[@]}" scripts/figures/fig_profile_truth_examples.py --data "$DATA/profile_truth_examples_$2.npz" --extra "$E" \
       --minimal --minimal-arms "laue_integrate=laue-dials,t0=geometry profile,pose=pose profile" --minimal-diff "t0,pose,pose − geometry" --tag pose_diff
     step simpose "${PY[@]}" scripts/figures/fig_sim_truth_scatter.py --src "$DATA/sim_truth_joined_$3_pc.csv.gz" --extra-src "$DATA/pose_$1/sim_truth_joined_pose.csv.gz" \
       --psf-fraction 0 --methods laue_integrate,t0_rb,pose_rb --presentation --out-dir $PO --tag pose
