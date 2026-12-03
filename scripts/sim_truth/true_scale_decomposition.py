@@ -253,6 +253,7 @@ def rb_obs_stages(t: pl.DataFrame, path: Path, dataset: str) -> list[dict]:
         e_s = dm(np.log(jj["scale"].to_numpy())) - dm(jj["log_s"].to_numpy())
         e_j = dm(np.log(jj["J"].to_numpy())) - dm(np.log(jj["i_true"].to_numpy()))
         rows.append({"dataset": dataset, "stage": f"rb obs, I_true >= {cut:g}", "rms_resid": e_s.std(),
+                     "frac_var_explained": float("nan"),
                      "n_obs": len(jj), "rms_e_J": e_j.std(), "rms_e_J_minus_e_s": (e_j - e_s).std(),
                      "cc_e_J_vs_e_s": float(np.corrcoef(e_j, e_s)[0, 1]),
                      "slope_e_J_on_e_s": float((e_j * e_s).sum() / (e_s * e_s).sum())})
