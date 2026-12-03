@@ -34,8 +34,13 @@ def _match_profile_basis_dim(config: dict, state_dict: dict) -> None:
     logger.info("Set qp latent_dim=%d to match checkpoint", latent_dim)
 
 
-def _load_checkpoint_tolerant(integrator, state_dict: dict) -> None:
-    """Load a checkpoint, dropping weights for modules the model no longer has."""
+def _load_checkpoint_tolerant(integrator, state_dict: dict, may_be_missing: tuple[str, ...] = ()) -> None:
+    """Load a checkpoint, dropping weights for modules the model no longer has.
+
+    `may_be_missing` lists key prefixes the model may hold that the checkpoint lacks
+    (the atoms of svae_merging_refinement, built from its pdb, when the checkpoint is
+    its parent's); any other missing key raises.
+    """
     model_keys = set(integrator.state_dict().keys())
     extra = [k for k in state_dict if k not in model_keys]
     if extra:
@@ -47,10 +52,11 @@ def _load_checkpoint_tolerant(integrator, state_dict: dict) -> None:
         )
     filtered = {k: v for k, v in state_dict.items() if k in model_keys}
     result = integrator.load_state_dict(filtered, strict=False)
-    if result.missing_keys:
+    missing = [k for k in result.missing_keys if not k.startswith(may_be_missing)]
+    if missing:
         raise RuntimeError(
             "Checkpoint is missing weights the model requires: "
-            f"{result.missing_keys}"
+            f"{missing}"
         )
 
 
@@ -215,7 +221,8 @@ def _refine_atoms(args, config, ckpt, data_loader, out_dir):
     model = construct_integrator(rcfg, skip_warmstart=True)
     if not hasattr(model, "refine_atoms_now"):
         raise ValueError(f"--refine-atoms needs svae_merging_refinement, got {rcfg['integrator']['name']}")
-    _load_checkpoint_tolerant(model, ckpt_["state_dict"])
+    # a parent (svae_merging) checkpoint has no atoms: they start from pdb_path
+    _load_checkpoint_tolerant(model, ckpt_["state_dict"], may_be_missing=("atoms.", "restraints."))
     model.to(device)
     loader = data_loader.predict_dataloader(grouped=True)
     hist = model.refine_atoms_now(loader, Path(config["data_loader"]["args"]["data_dir"]))
