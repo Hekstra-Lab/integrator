@@ -98,3 +98,47 @@ def test_restraint_energy_is_differentiable(restraints):
     x = _xyz(START).clone().requires_grad_(True)
     sum(restraints.energy(x).values()).backward()
     assert torch.isfinite(x.grad).all() and x.grad.abs().sum() > 0
+
+
+@pytest.fixture(scope="module")
+def monlib_dir(tmp_path_factory):
+    chem = next((p for p in CHEM_DATA_CANDIDATES if p and Path(p, "geostd").is_dir()), None)
+    if chem is None:
+        pytest.fail("no phenix chem_data found; set INTEGRATOR_CHEM_DATA")
+    import gemmi
+
+    st = gemmi.read_structure(START)
+    return build_monomer_library(chem, sorted({r.name for ch in st[0] for r in ch}), tmp_path_factory.mktemp("lib2"))
+
+
+def test_refinable_model_without_extras_is_the_plain_structure_factor(monlib_dir, tmp_path):
+    from integrator.model.scaling.atom_refinement import RefinableModel
+    from integrator.model.scaling.atomic_structure_factors import AtomicStructureFactors
+
+    m = RefinableModel(START, monlib_dir, dmin=3.0, work_dir=tmp_path, bulk_solvent=False)
+    ref = AtomicStructureFactors(START, dmin=3.0, anisou="drop", bulk_solvent=False)
+    with torch.no_grad():
+        ref.atom_raw_sigma.copy_(torch.log(torch.expm1((m.b_iso / (8 * math.pi**2)).sqrt() - 1e-6)))
+        assert torch.allclose(m.f_sq(), ref.f_sq(), rtol=1e-3)
+
+
+def test_conformer_occupancies_sum_to_one_and_hydrogens_ride(monlib_dir, tmp_path):
+    from integrator.model.scaling.atom_refinement import RefinableModel
+
+    m = RefinableModel(START, monlib_dir, dmin=3.0, riding_hydrogens=True, refine_occupancy=True,
+                       work_dir=tmp_path, bulk_solvent=False)
+    assert m.n_h > 1300 and m.n_occ_groups >= 16
+    occ = m.occupancy()
+    g = m.occ_group
+    for k in range(m.n_occ_groups):
+        a, b = occ[(g == k) & (m.occ_sign > 0)], occ[(g == k) & (m.occ_sign < 0)]
+        if len(b):
+            assert torch.allclose(a[0] + b[0], torch.tensor(1.0))
+    # gradient reaches positions, B and occupancy through the hydrogens' structure factors
+    m.f_sq().sum().backward()
+    for p in (m.x, m.raw_b, m.occ_logit):
+        assert p.grad is not None and p.grad.abs().sum() > 0
+    # re-placing on unchanged heavy atoms leaves the offsets unchanged
+    before = m.h_offset.clone()
+    m.replace_hydrogens()
+    assert torch.allclose(before, m.h_offset, atol=1e-4)

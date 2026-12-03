@@ -184,6 +184,208 @@ class GeometryRestraints(torch.nn.Module):
 
 
 # ----------------------------------------------------------------------------
+# parameterisation: heavy atoms, riding hydrogens, occupancy groups
+# ----------------------------------------------------------------------------
+
+
+def _heavy_keys(st) -> list[tuple]:
+    return [(ch.name, r.seqid.num, r.seqid.icode, r.name, a.name, a.altloc)
+            for ch in st[0] for r in ch for a in r if a.element.name not in ("H", "D")]
+
+
+class RefinableModel(torch.nn.Module):
+    """An atomic model as refinement parameters, with structure factors from `AtomicStructureFactors`.
+
+    Parameters are the heavy atoms' positions and isotropic B, in the start file's
+    order (the order `GeometryRestraints` indexes), and optionally:
+
+    - occupancy groups: a residue with exactly two conformers A and B gets one
+      parameter s, occupancy s for A and 1 - s for B; a partial-occupancy atom with
+      no altloc gets its own; every other atom keeps its file occupancy;
+    - riding hydrogens: placed by gemmi from the monomer library on the current heavy
+      atoms (`HydrogenChange.ReAddButWater`; waters get none), each translated with
+      its parent between placements, B = 1.2 B_parent and the parent's occupancy --
+      the convention of the DHFR simulation's true model;
+    - the bulk-solvent k_sol, B_sol of the underlying `AtomicStructureFactors`.
+
+    `replace_hydrogens()` re-places the hydrogens on the current heavy atoms; the
+    refinement calls it once per macro-cycle.
+    """
+
+    def __init__(self, start_pdb: str | Path, monlib_dir: str | Path, dmin: float, riding_hydrogens: bool = False,
+                 refine_occupancy: bool = False, refine_solvent: bool = False, work_dir: str | Path | None = None,
+                 **asf_kwargs):
+        super().__init__()
+        import gemmi
+        import tempfile
+
+        self.monlib_dir = str(monlib_dir)
+        self.riding = riding_hydrogens
+        st = gemmi.read_structure(str(start_pdb))
+        st.remove_hydrogens()
+        st.setup_entities()
+        self._heavy_st = st
+        keys = _heavy_keys(st)
+        self.n_heavy = len(keys)
+        xyz = np.array([a.pos.tolist() for ch in st[0] for r in ch for a in r])
+        b = np.array([a.b_iso for ch in st[0] for r in ch for a in r])
+        occ = np.array([a.occ for ch in st[0] for r in ch for a in r])
+
+        h_pos, h_parent = (self._place_hydrogens(xyz) if riding_hydrogens else (np.zeros((0, 3)), np.zeros(0, int)))
+        self.n_h = len(h_parent)
+        # the full model for SFcalculator: heavy atoms, then hydrogens (a separate chain)
+        full = gemmi.Structure()
+        full.cell = st.cell
+        full.spacegroup_hm = st.spacegroup_hm
+        model = gemmi.Model("1")
+        for ch in st[0]:
+            model.add_chain(ch)
+        if self.n_h:
+            hch = gemmi.Chain("H")
+            for k, (pos, par) in enumerate(zip(h_pos, h_parent)):
+                res = gemmi.Residue()
+                res.name = "HYD"
+                res.seqid = gemmi.SeqId(k + 1, " ")
+                at = gemmi.Atom()
+                at.name = "H"
+                at.element = gemmi.Element("H")
+                at.pos = gemmi.Position(*pos)
+                at.b_iso = float(1.2 * b[par])
+                at.occ = float(occ[par])
+                res.add_atom(at)
+                hch.add_residue(res)
+            model.add_chain(hch)
+        full.add_model(model)
+        full.setup_entities()
+        work = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="refmodel_"))
+        work.mkdir(parents=True, exist_ok=True)
+        full_pdb = work / "model_with_riding_h.pdb"
+        full.write_pdb(str(full_pdb))
+        self.asf = AtomicStructureFactors(str(full_pdb), dmin=dmin, anisou="drop", **asf_kwargs)
+        for p in self.asf.parameters():
+            p.requires_grad_(False)
+        if refine_solvent and self.asf.bulk_solvent:
+            self.asf.raw_k_sol.requires_grad_(True)
+            self.asf.raw_B_sol.requires_grad_(True)
+        self.refine_solvent = refine_solvent and self.asf.bulk_solvent
+
+        self.x = torch.nn.Parameter(torch.as_tensor(xyz, dtype=torch.float32))
+        self.raw_b = torch.nn.Parameter(_softplus_inv(torch.as_tensor(b, dtype=torch.float32).clamp_min(1.0)))
+        self.register_buffer("h_parent", torch.as_tensor(h_parent, dtype=torch.long))
+        self.register_buffer("h_offset", torch.as_tensor(h_pos - xyz[h_parent] if self.n_h else np.zeros((0, 3)),
+                                                         dtype=torch.float32))
+        # occupancy groups
+        self.register_buffer("occ_fixed", torch.as_tensor(occ, dtype=torch.float32))
+        group = np.full(self.n_heavy, -1)
+        sign = np.zeros(self.n_heavy)
+        init = []
+        if refine_occupancy:
+            by_res: dict = {}
+            for i, k in enumerate(keys):
+                by_res.setdefault(k[:4], []).append(i)
+            for res_key, idx in by_res.items():
+                alts = sorted({keys[i][5] for i in idx if keys[i][5] not in ("\x00", " ", "")})
+                if len(alts) == 2:
+                    g = len(init)
+                    a_idx = [i for i in idx if keys[i][5] == alts[0]]
+                    init.append(float(np.mean(occ[a_idx])))
+                    for i in idx:
+                        if keys[i][5] == alts[0]:
+                            group[i], sign[i] = g, 1.0
+                        elif keys[i][5] == alts[1]:
+                            group[i], sign[i] = g, -1.0
+                for i in idx:
+                    if group[i] < 0 and occ[i] < 0.999:
+                        group[i], sign[i] = len(init), 1.0
+                        init.append(float(occ[i]))
+        self.register_buffer("occ_group", torch.as_tensor(group, dtype=torch.long))
+        self.register_buffer("occ_sign", torch.as_tensor(sign, dtype=torch.float32))
+        p0 = torch.as_tensor(init if init else [0.5], dtype=torch.float32).clamp(0.02, 0.98)
+        self.occ_logit = torch.nn.Parameter(torch.log(p0 / (1 - p0)), requires_grad=bool(init))
+        self.n_occ_groups = len(init)
+
+    # -- hydrogens --------------------------------------------------------
+
+    def _place_hydrogens(self, xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """gemmi-placed hydrogens on heavy positions `xyz` and each one's parent (heavy index)."""
+        import gemmi
+
+        st = self._heavy_st.clone()
+        k = 0
+        for ch in st[0]:
+            for r in ch:
+                for a in r:
+                    a.pos = gemmi.Position(*map(float, xyz[k]))
+                    a.b_iso = float(k)  # carries the heavy index through topology building
+                    k += 1
+        for ch in st[0]:
+            for r in ch:
+                for i in reversed(range(len(r))):
+                    if r[i].name == "OXT":
+                        del r[i]
+        names = sorted({r.name for ch in st[0] for r in ch})
+        monlib = gemmi.read_monomer_lib(self.monlib_dir, names, ignore_missing=True)
+        topo = gemmi.prepare_topology(st, monlib, h_change=gemmi.HydrogenChange.ReAddButWater,
+                                      warnings=None, ignore_unknown_links=True)
+        pos, parent = [], []
+        for bond in topo.bonds:
+            a1, a2 = bond.atoms
+            if a1.element.name == "H" and a2.element.name != "H":
+                a1, a2 = a2, a1
+            if a2.element.name == "H" and a1.element.name != "H":
+                pos.append(a2.pos.tolist())
+                parent.append(int(round(a1.b_iso)))
+        return np.asarray(pos, dtype=float), np.asarray(parent, dtype=int)
+
+    def replace_hydrogens(self) -> None:
+        if not self.n_h:
+            return
+        xyz = self.x.detach().cpu().double().numpy()
+        pos, parent = self._place_hydrogens(xyz)
+        if len(parent) != self.n_h or not np.array_equal(parent, self.h_parent.cpu().numpy()):
+            raise RuntimeError("hydrogen placement changed its atom list between macro-cycles")
+        with torch.no_grad():
+            self.h_offset.copy_(torch.as_tensor(pos - xyz[parent], dtype=torch.float32))
+
+    # -- the model --------------------------------------------------------
+
+    @property
+    def b_iso(self) -> Tensor:
+        return torch.nn.functional.softplus(self.raw_b)
+
+    def occupancy(self) -> Tensor:
+        if not self.n_occ_groups:
+            return self.occ_fixed
+        s = torch.sigmoid(self.occ_logit)
+        g = self.occ_group.clamp_min(0)
+        grouped = torch.where(self.occ_sign > 0, s[g], 1.0 - s[g])
+        return torch.where(self.occ_group >= 0, grouped, self.occ_fixed)
+
+    def f_sq(self) -> Tensor:
+        occ = self.occupancy()
+        b = self.b_iso
+        if self.n_h:
+            pos = torch.cat([self.x, self.x[self.h_parent] + self.h_offset])
+            b = torch.cat([b, 1.2 * b[self.h_parent]])
+            occ = torch.cat([occ, occ[self.h_parent]])
+        else:
+            pos = self.x
+        return self.asf.f_sq_of(pos, b, occ)
+
+    def refinable(self) -> dict[str, list]:
+        groups = {"xyz": [self.x], "b": [self.raw_b]}
+        if self.n_occ_groups:
+            groups["occ"] = [self.occ_logit]
+        if self.refine_solvent:
+            groups["solvent"] = [self.asf.raw_k_sol, self.asf.raw_B_sol]
+        return groups
+
+
+def _softplus_inv(x: Tensor) -> Tensor:
+    return x + torch.log(-torch.expm1(-x))
+
+
+# ----------------------------------------------------------------------------
 # likelihood
 # ----------------------------------------------------------------------------
 
@@ -291,14 +493,29 @@ class RefineConfig:
     refine_b: bool = True
 
 
-def refine_atoms(atoms: AtomicStructureFactors, data: MergedAmplitudes, restraints: GeometryRestraints | None,
-                 cfg: RefineConfig, log=print) -> list[dict]:
-    """Macro-cycles of: (D, Sigma) on the free set; L-BFGS on positions and B against the working set."""
+def refine_atoms(atoms: AtomicStructureFactors | RefinableModel, data: MergedAmplitudes,
+                 restraints: GeometryRestraints | None, cfg: RefineConfig, log=print) -> list[dict]:
+    """Macro-cycles of: (D, Sigma) on the free set; L-BFGS on the atoms against the working set.
+
+    `atoms` is an `AtomicStructureFactors` (positions and B) or a `RefinableModel`
+    (positions, B, and whichever of occupancy groups, riding hydrogens and solvent it
+    was built with; hydrogens are re-placed at the start of each macro-cycle).
+    """
     work = ~data.free
-    b0_mean = float(atoms.atom_b_iso.mean())
-    params = [atoms.atom_pos_mu] + ([atoms.atom_raw_sigma] if cfg.refine_b else [])
+    if isinstance(atoms, RefinableModel):
+        pos_of, b_of = (lambda: atoms.x), (lambda: atoms.b_iso)
+        groups = atoms.refinable()
+        if not cfg.refine_b:
+            groups.pop("b")
+        params = [p for g in groups.values() for p in g]
+    else:
+        pos_of, b_of = (lambda: atoms.atom_pos_mu), (lambda: atoms.atom_b_iso)
+        params = [atoms.atom_pos_mu] + ([atoms.atom_raw_sigma] if cfg.refine_b else [])
+    b0_mean = float(b_of().mean())
     history = []
     for cycle in range(cfg.macro_cycles):
+        if isinstance(atoms, RefinableModel):
+            atoms.replace_hydrogens()
         with torch.no_grad():
             fc = atoms.f_sq().clamp_min(0).sqrt()[data.rows]
         d_s, sig_s = fit_sigma_a(data, fc, data.free)
@@ -310,9 +527,9 @@ def refine_atoms(atoms: AtomicStructureFactors, data: MergedAmplitudes, restrain
             nll = mlf_nll(data.f_obs, data.sig_f, f, d_s[data.shell], sig_s[data.shell], data.eps, data.centric)
             loss = nll[work].sum()
             if restraints is not None and cfg.w_geometry > 0:
-                loss = loss + cfg.w_geometry * sum(restraints.energy(atoms.atom_pos_mu).values())
+                loss = loss + cfg.w_geometry * sum(restraints.energy(pos_of()).values())
             if cfg.refine_b:
-                b = atoms.atom_b_iso
+                b = b_of()
                 if restraints is not None and cfg.w_adp > 0:
                     loss = loss + cfg.w_adp * restraints.b_similarity(b, cfg.b_similarity_esd)
                 loss = loss + 0.5 * ((b.mean() - b0_mean) / cfg.b_mean_tether_esd) ** 2
@@ -331,16 +548,22 @@ def refine_atoms(atoms: AtomicStructureFactors, data: MergedAmplitudes, restrain
             r = lambda m: float((data.f_obs[m] - k[m] * f[m]).abs().sum() / data.f_obs[m].sum())  # noqa: E731
             nll = mlf_nll(data.f_obs, data.sig_f, f, d_s[data.shell], sig_s[data.shell], data.eps, data.centric)
         row = {"cycle": cycle + 1, "r_work": r(work), "r_free": r(data.free),
-               "nll_free_per_refl": float(nll[data.free].mean()), "mean_b": float(atoms.atom_b_iso.mean())}
+               "nll_free_per_refl": float(nll[data.free].mean()), "mean_b": float(b_of().mean())}
+        if isinstance(atoms, RefinableModel):
+            if atoms.n_occ_groups:
+                row["occ_mean"] = float(torch.sigmoid(atoms.occ_logit).mean())
+            if atoms.refine_solvent:
+                row["k_sol"] = float(torch.nn.functional.softplus(atoms.asf.raw_k_sol))
+                row["B_sol"] = float(torch.nn.functional.softplus(atoms.asf.raw_B_sol))
         if restraints is not None:
-            row.update({f"rmsz_{k}": v for k, v in restraints.rmsz(atoms.atom_pos_mu.detach()).items()})
+            row.update({f"rmsz_{k}": v for k, v in restraints.rmsz(pos_of().detach()).items()})
         history.append(row)
         log(row)
     return history
 
 
-def write_pdb(template: str | Path, xyz, b_iso, out: str | Path) -> None:
-    """`template` with its non-hydrogen atoms' positions and isotropic B replaced, in file order."""
+def write_pdb(template: str | Path, xyz, b_iso, out: str | Path, occ=None) -> None:
+    """`template` with its non-hydrogen atoms' positions, isotropic B (and occupancies) replaced, in file order."""
     import gemmi
 
     st = gemmi.read_structure(str(template))
@@ -352,6 +575,9 @@ def write_pdb(template: str | Path, xyz, b_iso, out: str | Path) -> None:
                     continue
                 at.pos = gemmi.Position(*map(float, xyz[k]))
                 at.b_iso = float(b_iso[k])
+                if occ is not None:
+                    at.occ = float(occ[k])
                 at.aniso = gemmi.SMat33f(0, 0, 0, 0, 0, 0)
                 k += 1
+    st.remove_hydrogens()
     st.write_pdb(str(out))

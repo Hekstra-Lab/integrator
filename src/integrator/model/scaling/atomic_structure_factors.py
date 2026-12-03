@@ -181,12 +181,26 @@ class AtomicStructureFactors(nn.Module):
 
     def f_sq(self) -> Tensor:
         """|F_calc|^2 over the reflection list."""
-        self.sfcalc.atom_pos_orth = self.atom_pos_mu
-        self.sfcalc.atom_b_iso = self.atom_b_iso
+        return self.f_sq_of(self.atom_pos_mu, self.atom_b_iso)
+
+    def f_sq_of(self, pos: Tensor, b_iso: Tensor, occ: Tensor | None = None) -> Tensor:
+        """|F_calc|^2 from explicit positions, isotropic B and (optionally) occupancies.
+
+        For a parameterisation other than this module's own (riding hydrogens and
+        occupancy groups in `atom_refinement.RefinableModel`); the solvent term is this
+        module's. `occ=None` keeps the occupancies read from the PDB.
+        """
+        self.sfcalc.atom_pos_orth = pos
+        self.sfcalc.atom_b_iso = b_iso
+        if occ is not None:
+            occ0 = self.sfcalc.atom_occ
+            self.sfcalc.atom_occ = occ
         fc = self.sfcalc.calc_fprotein(Return=True)
         # leave SFcalculator holding leaves, not this step's graph
-        self.sfcalc.atom_pos_orth = self.atom_pos_mu.detach()
-        self.sfcalc.atom_b_iso = self.atom_b_iso.detach()
+        self.sfcalc.atom_pos_orth = pos.detach()
+        self.sfcalc.atom_b_iso = b_iso.detach()
+        if occ is not None:
+            self.sfcalc.atom_occ = occ0
         if self.bulk_solvent:
             fc = fc + self.solvent_scale() * self.F_mask
         return (fc * fc.conj()).real
