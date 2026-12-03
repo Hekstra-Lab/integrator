@@ -278,6 +278,39 @@ def rb_obs_stages(t: pl.DataFrame, path: Path, dataset: str) -> list[dict]:
                      "slope_e_J_on_e_s": float((e_j * e_s).sum() / (e_s * e_s).sum()),
                      "rms_rel_y_about_x_h": float(np.sqrt(np.mean(dev2 / np.maximum(jn["x_h"].to_numpy(), 1e-9) ** 2))),
                      "chi2_mates_stat": chi2_stat, "chi2_mates_with_eta": chi2_full})
+    # Between reflections: the part of the error every mate shares, invisible to their
+    # scatter. Per reflection (asu_id), over its joined observations with J > 0, the
+    # means of log J - log I_true (fit) and log s_model - log s_true (scale); their
+    # difference is log x_h - log |F_true|^2 up to the merge's weighting. A linear trend
+    # in 1/d^2 (the overall k and B, a gauge) is removed from each before the rms;
+    # rel_sigma_h = sigma_h / x_h from the table's v.
+    jp = j.filter(pl.col("J") > 0).with_columns(
+        e_j=pl.col("J").log() - pl.col("i_true").log(), e_s=pl.col("scale").log() - pl.col("log_s"))
+    per = jp.group_by("asu_id").agg(
+        pl.col("e_j").mean(), pl.col("e_s").mean(), pl.col("i_true").mean().alias("i_true_mean"),
+        pl.col("d").first(), pl.col("x_h").first(), (1.0 / pl.col("v")).sum().alias("w"), pl.len().alias("n"))
+    per = per.filter((pl.col("x_h") > 0) & (pl.col("w") > 0))
+    X = np.column_stack([np.ones(len(per)), 1.0 / per["d"].to_numpy() ** 2])
+
+    def detrend(v):
+        beta, *_ = np.linalg.lstsq(X, v, rcond=None)
+        return v - X @ beta
+
+    mj, ms = detrend(per["e_j"].to_numpy()), detrend(per["e_s"].to_numpy())
+    tot = mj - ms
+    rel_sig = 1.0 / np.sqrt(per["w"].to_numpy()) / per["x_h"].to_numpy()
+    im = per["i_true_mean"].to_numpy()
+    for cut in (30.0, 100.0, 300.0, 1000.0):
+        k = im >= cut
+        if k.sum() < 10:
+            continue
+        rows.append({"dataset": dataset, "stage": f"rb between reflections, mean I_true >= {cut:g}",
+                     "rms_resid": float(ms[k].std()), "frac_var_explained": float("nan"),
+                     "n_reflections": int(k.sum()), "rms_e_J": float(mj[k].std()),
+                     "rms_e_J_minus_e_s": float(tot[k].std()),
+                     "cc_e_J_vs_e_s": float(np.corrcoef(mj[k], ms[k])[0, 1]),
+                     "rms_rel_sigma_h": float(np.sqrt(np.mean(rel_sig[k] ** 2))),
+                     "rms_e_J_minus_e_s_over_rel_sigma_h": float(np.sqrt(np.mean((tot[k] / rel_sig[k]) ** 2)))})
     return rows
 
 
