@@ -140,11 +140,15 @@ def run_own_arms(a, m, hkl, monlib, restraints, truth, out) -> list[dict]:
         cols = ("I", "SIGI") if a.target == "intensity" else ("F", "SIGF")
         data = MergedAmplitudes.from_arrays(model.asf, hkl, m[cols[0]].to_numpy(float), m[cols[1]].to_numpy(float),
                                             m["R-free-flags"].to_numpy() == 1, m.spacegroup, target=a.target)
+        data.obs_dispersion = a.obs_dispersion
         cfg = RefineConfig(macro_cycles=a.macro_cycles, w_geometry=1.0, w_adp=1.0, alternate=a.alternate)
         hist = refine_atoms(model, data, restraints, cfg)
         pdb = out / f"own_{arm}.pdb"
         write_pdb(a.start, model.x.detach().numpy(), model.b_iso.detach().numpy(), pdb,
                   occ=model.occupancy().detach().numpy())
+        for k in ("sigma_s", "eta_s"):
+            if k in hist[-1]:
+                print(f"{arm} {k}: {hist[-1][k]}", flush=True)
         rows.append({"model": f"own: {arm}", "r_work": hist[-1]["r_work"], "r_free": hist[-1]["r_free"],
                      "seconds": round(time.time() - t0, 1), **score(atoms(pdb), truth), **b_occ_scores(pdb, a.truth)})
         print(json.dumps(rows[-1]), flush=True)
@@ -211,6 +215,9 @@ def main() -> None:
                          "subsets of occ, h, solvent; 'base' refines positions and B only")
     ap.add_argument("--target", choices=("amplitude", "intensity"), default="amplitude",
                     help="engine own, --own-arms: MLF on French-Wilson F, or the intensity marginal on I/SIGI")
+    ap.add_argument("--obs-dispersion", action="store_true",
+                    help="engine own, --target intensity: fit a per-shell dispersion eta_s with (D, Sigma) on the "
+                         "free set; measurement variance SigI^2 + eta_s^2 I^2")
     ap.add_argument("--alternate", action="store_true",
                     help="engine own: one L-BFGS per block (positions, B, occupancy, solvent) in turn")
     ap.add_argument("--reset-b", type=float, default=None, help="set every start B to this value")

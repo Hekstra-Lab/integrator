@@ -162,3 +162,64 @@ def test_intensity_marginal_matches_numerical_integration(y, sig, fc, centric):
     got = intensity_marginal_nll(_t([y]), _t([sig]), _t([fc]), _t([d]), _t([sigma]), _t([eps]),
                                  torch.tensor([centric]))
     assert float(got) == pytest.approx(ref, abs=2e-3)
+
+
+@pytest.mark.parametrize("y,sig,fc,centric,eta", [(50.0, 5.0, 7.0, False, 0.2), (400.0, 15.0, 20.0, True, 0.1),
+                                                  (-3.0, 4.0, 2.0, False, 0.3)])
+def test_intensity_marginal_with_dispersion_matches_numerical_integration(y, sig, fc, centric, eta):
+    from scipy import integrate, stats
+
+    from integrator.model.scaling.atom_refinement import intensity_marginal_nll
+
+    d, sigma, eps = 0.9, 6.0, 1.0
+    a2, es = d**2 * fc**2, eps * sigma
+    mean = a2 + es
+    var = es**2 + 2 * a2 * es
+    var = 2 * var if centric else var
+    k, r = mean**2 / var, mean / var
+    f = lambda i: stats.gamma.pdf(i, k, scale=1 / r) * stats.norm.pdf(y, i, math.sqrt(sig**2 + (eta * i) ** 2))  # noqa: E731
+    ref = -math.log(integrate.quad(f, 0, mean + 60 * math.sqrt(var) + abs(y) + 60 * sig, limit=500, points=[max(y, 0.0)])[0])
+    got = intensity_marginal_nll(_t([y]), _t([sig]), _t([fc]), _t([d]), _t([sigma]), _t([eps]),
+                                 torch.tensor([centric]), eta=_t([eta]))
+    assert float(got) == pytest.approx(ref, abs=2e-3)
+    # eta = 0 is the default
+    zero = intensity_marginal_nll(_t([y]), _t([sig]), _t([fc]), _t([d]), _t([sigma]), _t([eps]),
+                                  torch.tensor([centric]), eta=_t([0.0]))
+    none = intensity_marginal_nll(_t([y]), _t([sig]), _t([fc]), _t([d]), _t([sigma]), _t([eps]), torch.tensor([centric]))
+    assert float(zero) == pytest.approx(float(none), abs=1e-9)
+
+
+def test_fit_sigma_a_recovers_a_dispersion_on_synthetic_intensities():
+    """I ~ sigma_A Gamma; y = I (1 + eta z1) + sig z2. The free-set fit recovers eta = 0.25.
+
+    eta = 0.05 is not identifiable at this size (Sigma and eta trade, and the fit from the
+    true values runs to eta ~ 0 at a higher likelihood), so that shell is only bounded.
+    """
+    torch.manual_seed(0)
+    from integrator.model.scaling.atom_refinement import MergedAmplitudes, fit_sigma_a
+
+    g = torch.Generator().manual_seed(0)
+    n, n_shells, eta_true = 20000, 2, torch.tensor([0.05, 0.25], dtype=torch.float32)
+    shell = torch.arange(n) % n_shells
+    fc = torch.distributions.Gamma(torch.tensor(2.0), torch.tensor(0.02)).sample((n,)).sqrt()
+    d, sigma = 1.0, 20.0
+    a2 = d**2 * fc**2
+    mean, var = a2 + sigma, sigma**2 + 2 * a2 * sigma
+    i_true = torch.distributions.Gamma(mean**2 / var, mean / var).sample()
+    sig = torch.full((n,), 5.0, dtype=torch.float32)
+    y = i_true * (1 + eta_true[shell] * torch.randn(n, generator=g, dtype=torch.float32)) \
+        + sig * torch.randn(n, generator=g, dtype=torch.float32)
+    data = MergedAmplitudes(rows=torch.arange(n), f_obs=y, sig_f=sig, free=torch.ones(n, dtype=torch.bool),
+                            eps=torch.ones(n, dtype=torch.float32), centric=torch.zeros(n, dtype=torch.bool),
+                            shell=shell, n_shells=n_shells, target="intensity", obs_dispersion=True)
+    d_s, sig_s = fit_sigma_a(data, fc, data.free)
+    assert data.eta is not None
+    assert abs(float(data.eta[1]) - 0.25) < 0.04, data.eta
+    assert float(data.eta[0]) < 0.1, data.eta
+    assert torch.allclose(d_s, torch.full_like(d_s, d), rtol=0.1), d_s
+    # off by default: no eta is fitted or stored
+    data2 = MergedAmplitudes(rows=torch.arange(n), f_obs=y, sig_f=sig, free=torch.ones(n, dtype=torch.bool),
+                             eps=torch.ones(n, dtype=torch.float32), centric=torch.zeros(n, dtype=torch.bool),
+                             shell=shell, n_shells=n_shells, target="intensity")
+    fit_sigma_a(data2, fc, data2.free)
+    assert data2.eta is None
