@@ -211,6 +211,30 @@ def flexible_stages(t: pl.DataFrame, y: np.ndarray, g: dict, a, key: np.ndarray 
     return rows
 
 
+def join_rb_obs(t: pl.DataFrame, path: Path) -> pl.DataFrame:
+    """The rb per-observation table joined to the truth on (shot, H, K, L).
+
+    The shot is image_num or image_num + 1, whichever joins more rows; |lambda -
+    lam_mean| on the joined rows is printed as a check.
+    """
+    o = pl.read_csv(path)
+    tt = t.with_columns(shot_n=pl.col("shot").str.split("_").list.last().cast(pl.Int64),
+                        h=pl.col("h").cast(pl.Int64), k=pl.col("k").cast(pl.Int64), l=pl.col("l").cast(pl.Int64))
+    best = None
+    for off in (0, 1):
+        oo = o.with_columns(shot_n=pl.col("image_num").round().cast(pl.Int64) + off,
+                            h=pl.col("H").round().cast(pl.Int64), k=pl.col("K").round().cast(pl.Int64),
+                            l=pl.col("L").round().cast(pl.Int64))
+        j = oo.join(tt, on=["shot_n", "h", "k", "l"], how="inner")
+        if best is None or len(j) > len(best[1]):
+            best = (off, j)
+    off, j = best
+    dlam = (j["wavelength"] - j["lam_mean"]).abs()
+    print(f"rb obs: {len(o):,} rows, {len(j):,} joined to the truth (shot = image_num + {off}); "
+          f"|lambda - lam_mean| median {dlam.median():.5f} A, p95 {dlam.quantile(0.95):.5f} A")
+    return j
+
+
 def rb_obs_stages(t: pl.DataFrame, path: Path, dataset: str) -> list[dict]:
     """The rb export's per-observation fit against the truth, within reflections.
 
@@ -224,20 +248,7 @@ def rb_obs_stages(t: pl.DataFrame, path: Path, dataset: str) -> list[dict]:
 
     per lower cut of I_true: rms of each, their correlation and the slope of e_J on e_s.
     """
-    o = pl.read_csv(path)
-    tt = t.with_columns(shot_n=pl.col("shot").str.split("_").list.last().cast(pl.Int64))
-    best = None
-    for off in (0, 1):
-        oo = o.with_columns(shot_n=pl.col("image_num").round().cast(pl.Int64) + off,
-                            h=pl.col("H").round().cast(pl.Int64), k=pl.col("K").round().cast(pl.Int64),
-                            l=pl.col("L").round().cast(pl.Int64))
-        j = oo.join(tt.with_columns(pl.col("h", "k", "l").cast(pl.Int64)), on=["shot_n", "h", "k", "l"], how="inner")
-        if best is None or len(j) > len(best[1]):
-            best = (off, j)
-    off, j = best
-    dlam = (j["wavelength"] - j["lam_mean"]).abs()
-    print(f"rb obs: {len(o):,} rows, {len(j):,} joined to the truth (shot = image_num + {off}); "
-          f"|lambda - lam_mean| median {dlam.median():.5f} A, p95 {dlam.quantile(0.95):.5f} A")
+    j = join_rb_obs(t, path)
     rows = []
     for cut in (1.0, 30.0, 100.0, 300.0):
         jj = j.filter((pl.col("J") > 0) & (pl.col("i_true") >= cut))
@@ -250,13 +261,23 @@ def rb_obs_stages(t: pl.DataFrame, path: Path, dataset: str) -> list[dict]:
         def dm(v, g=g, cnt=cnt):
             return v - (np.bincount(g, v) / cnt)[g]
 
+        # the mates' chi^2 per observation about the merged value, statistical and
+        # with eta: n_h / (n_h - 1) (y - x_h)^2 / v, n_h the reflection's count in the table
+        n_h = jj.group_by("asu_id").len().rename({"len": "n_h"})
+        jn = jj.join(n_h, on="asu_id", how="left")
+        corr = (jn["n_h"] / (jn["n_h"] - 1)).to_numpy()
+        dev2 = ((jn["y"] - jn["x_h"]) ** 2).to_numpy()
+        chi2_stat = float(np.mean(corr * dev2 / jn["v_stat"].to_numpy()))
+        chi2_full = float(np.mean(corr * dev2 / jn["v"].to_numpy()))
         e_s = dm(np.log(jj["scale"].to_numpy())) - dm(jj["log_s"].to_numpy())
         e_j = dm(np.log(jj["J"].to_numpy())) - dm(np.log(jj["i_true"].to_numpy()))
         rows.append({"dataset": dataset, "stage": f"rb obs, I_true >= {cut:g}", "rms_resid": e_s.std(),
                      "frac_var_explained": float("nan"),
                      "n_obs": len(jj), "rms_e_J": e_j.std(), "rms_e_J_minus_e_s": (e_j - e_s).std(),
                      "cc_e_J_vs_e_s": float(np.corrcoef(e_j, e_s)[0, 1]),
-                     "slope_e_J_on_e_s": float((e_j * e_s).sum() / (e_s * e_s).sum())})
+                     "slope_e_J_on_e_s": float((e_j * e_s).sum() / (e_s * e_s).sum()),
+                     "rms_rel_y_about_x_h": float(np.sqrt(np.mean(dev2 / np.maximum(jn["x_h"].to_numpy(), 1e-9) ** 2))),
+                     "chi2_mates_stat": chi2_stat, "chi2_mates_with_eta": chi2_full})
     return rows
 
 
@@ -284,6 +305,9 @@ def main() -> None:
                          "offset per reflection when --within-reflection; each fitted on half the "
                          "reflections and scored on the other half (rms_resid_heldout)")
     ap.add_argument("--flexible-seed", type=int, default=0)
+    ap.add_argument("--restrict-to-rb-obs", action="store_true",
+                    help="decompose only the truth observations that are in --rb-obs, i.e. the shoeboxes "
+                         "the model trained on, instead of every observation of the truth table")
     ap.add_argument("--rb-obs", type=Path, default=None,
                     help="a merged rb export's per-observation table (pred.py --write-merged-rb-obs): "
                          "its scale and its observation fits J scored against the truth within "
@@ -297,6 +321,13 @@ def main() -> None:
 
     phys = yaml.safe_load(a.physics.read_text())
     t = load_observations(a.truth_table, a.truth_mtz, a.min_itrue)
+    if a.restrict_to_rb_obs:
+        if a.rb_obs is None:
+            raise SystemExit("--restrict-to-rb-obs needs --rb-obs")
+        ids = join_rb_obs(t, a.rb_obs).select("shot", "h", "k", "l")
+        t = t.join(ids.with_columns(pl.col("h", "k", "l").cast(t.schema["h"])), on=["shot", "h", "k", "l"],
+                   how="semi")
+        print(f"restricted to the {len(t):,} truth observations that are in the rb table")
     y = t["log_s"].to_numpy()
     shot = t["shot"].to_numpy()
     _, shot_idx = np.unique(shot, return_inverse=True)
@@ -432,7 +463,7 @@ def main() -> None:
     for r in rows:
         ex = " ".join(f"{k[4:]} {v:+.2f}" for k, v in r.items() if k.startswith("exp_"))
         extra = " ".join(f"{k} {v:.3f}" for k, v in r.items()
-                         if k.startswith(("cc_", "rms_resid_", "rms_e_", "slope_")))
+                         if k.startswith(("cc_", "rms_resid_", "rms_e_", "rms_rel_", "slope_", "chi2_")))
         print(f"{r['stage']:20s} rms {r['rms_resid']:.4f}  explained {r['frac_var_explained']:.3f}  {ex} {extra}")
     print(f"wrote {a.out}")
 
