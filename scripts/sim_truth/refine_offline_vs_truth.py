@@ -139,7 +139,7 @@ def run_own_arms(a, m, hkl, monlib, restraints, truth, out) -> list[dict]:
                                k_sol_init=0.40, B_sol_init=120.0)
         data = MergedAmplitudes.from_arrays(model.asf, hkl, m["F"].to_numpy(float), m["SIGF"].to_numpy(float),
                                             m["R-free-flags"].to_numpy() == 1, m.spacegroup)
-        cfg = RefineConfig(macro_cycles=a.macro_cycles, w_geometry=1.0, w_adp=1.0)
+        cfg = RefineConfig(macro_cycles=a.macro_cycles, w_geometry=1.0, w_adp=1.0, alternate=a.alternate)
         hist = refine_atoms(model, data, restraints, cfg)
         pdb = out / f"own_{arm}.pdb"
         write_pdb(a.start, model.x.detach().numpy(), model.b_iso.detach().numpy(), pdb,
@@ -208,6 +208,8 @@ def main() -> None:
     ap.add_argument("--own-arms", default=None,
                     help="engine own: RefinableModel arms instead of --own-weights, comma list of '+'-joined "
                          "subsets of occ, h, solvent; 'base' refines positions and B only")
+    ap.add_argument("--alternate", action="store_true",
+                    help="engine own: one L-BFGS per block (positions, B, occupancy, solvent) in turn")
     ap.add_argument("--reset-b", type=float, default=None, help="set every start B to this value")
     ap.add_argument("--reset-occ", action="store_true",
                     help="set every start conformer pair to 0.5/0.5 and lone partial atoms to 1")

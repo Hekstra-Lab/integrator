@@ -491,6 +491,34 @@ class RefineConfig:
     b_similarity_esd: float = 5.0
     b_mean_tether_esd: float = 1.0
     refine_b: bool = True
+    # one L-BFGS over every parameter (False), or one per block in turn -- positions,
+    # B, occupancy, solvent -- within each macro-cycle (True). From a flat B start the
+    # joint optimiser leaves B nearly unchanged (correlation with the true B 0.61, from
+    # 0.0 at a flat start); B alone from the true positions reaches 0.96.
+    alternate: bool = False
+
+
+def _lbfgs_step(block, all_params, atoms, data, work, d_s, sig_s, restraints, cfg, pos_of, b_of, b0_mean) -> None:
+    """One L-BFGS run over `block` on the working-set NLL plus the restraints, the other parameters fixed."""
+    opt = torch.optim.LBFGS(block, max_iter=cfg.lbfgs_iter, history_size=20, line_search_fn="strong_wolfe")
+
+    def closure():
+        for p in all_params:
+            p.grad = None
+        f = atoms.f_sq().clamp_min(1e-12).sqrt()[data.rows]
+        nll = mlf_nll(data.f_obs, data.sig_f, f, d_s[data.shell], sig_s[data.shell], data.eps, data.centric)
+        loss = nll[work].sum()
+        if restraints is not None and cfg.w_geometry > 0:
+            loss = loss + cfg.w_geometry * sum(restraints.energy(pos_of()).values())
+        if cfg.refine_b:
+            b = b_of()
+            if restraints is not None and cfg.w_adp > 0:
+                loss = loss + cfg.w_adp * restraints.b_similarity(b, cfg.b_similarity_esd)
+            loss = loss + 0.5 * ((b.mean() - b0_mean) / cfg.b_mean_tether_esd) ** 2
+        loss.backward()
+        return loss
+
+    opt.step(closure)
 
 
 def refine_atoms(atoms: AtomicStructureFactors | RefinableModel, data: MergedAmplitudes,
@@ -507,10 +535,12 @@ def refine_atoms(atoms: AtomicStructureFactors | RefinableModel, data: MergedAmp
         groups = atoms.refinable()
         if not cfg.refine_b:
             groups.pop("b")
-        params = [p for g in groups.values() for p in g]
+        blocks = list(groups.values())
     else:
         pos_of, b_of = (lambda: atoms.atom_pos_mu), (lambda: atoms.atom_b_iso)
-        params = [atoms.atom_pos_mu] + ([atoms.atom_raw_sigma] if cfg.refine_b else [])
+        blocks = [[atoms.atom_pos_mu]] + ([[atoms.atom_raw_sigma]] if cfg.refine_b else [])
+    params = [p for g in blocks for p in g]
+    steps = blocks if cfg.alternate else [params]
     b0_mean = float(b_of().mean())
     history = []
     for cycle in range(cfg.macro_cycles):
@@ -519,24 +549,8 @@ def refine_atoms(atoms: AtomicStructureFactors | RefinableModel, data: MergedAmp
         with torch.no_grad():
             fc = atoms.f_sq().clamp_min(0).sqrt()[data.rows]
         d_s, sig_s = fit_sigma_a(data, fc, data.free)
-        opt = torch.optim.LBFGS(params, max_iter=cfg.lbfgs_iter, history_size=20, line_search_fn="strong_wolfe")
-
-        def closure():
-            opt.zero_grad()
-            f = atoms.f_sq().clamp_min(1e-12).sqrt()[data.rows]
-            nll = mlf_nll(data.f_obs, data.sig_f, f, d_s[data.shell], sig_s[data.shell], data.eps, data.centric)
-            loss = nll[work].sum()
-            if restraints is not None and cfg.w_geometry > 0:
-                loss = loss + cfg.w_geometry * sum(restraints.energy(pos_of()).values())
-            if cfg.refine_b:
-                b = b_of()
-                if restraints is not None and cfg.w_adp > 0:
-                    loss = loss + cfg.w_adp * restraints.b_similarity(b, cfg.b_similarity_esd)
-                loss = loss + 0.5 * ((b.mean() - b0_mean) / cfg.b_mean_tether_esd) ** 2
-            loss.backward()
-            return loss
-
-        opt.step(closure)
+        for block in steps:
+            _lbfgs_step(block, params, atoms, data, work, d_s, sig_s, restraints, cfg, pos_of, b_of, b0_mean)
         with torch.no_grad():
             f = atoms.f_sq().clamp_min(0).sqrt()[data.rows]
             d_s, sig_s = fit_sigma_a(data, f, data.free)
