@@ -30,7 +30,8 @@ different environments:
 
 With --shoebox-metadata (a shoebox set's metadata.npy) in place of --refl/--expt, it
 measures inside each shoebox's own bbox: capture_box, the reflection's true photons
-inside it over I_r, and foreign_box, other reflections' true photons inside it over I_r.
+inside it over I_r, and foreign_box, other reflections' true photons inside it over I_r;
+with --masks also both on the pixels the mask leaves valid.
 """
 
 from __future__ import annotations
@@ -92,6 +93,7 @@ def measure_shoeboxes(a):
     from truth_table import hkl_key, load_shot
 
     m = np.load(a.shoebox_metadata, allow_pickle=True).item()
+    masks = np.load(a.masks, mmap_mode="r") if a.masks else None
     shot = np.rint(m["image_num"]).astype(np.int64)
     hkl = np.rint(np.stack([m["H"], m["K"], m["L"]], 1)).astype(np.int64)
     bb = np.rint(np.stack([m[f"bbox.{i}"] for i in range(4)], 1)).astype(np.int64)
@@ -102,7 +104,9 @@ def measure_shoeboxes(a):
         foot = key >= 0
         keys, inv = np.unique(key[foot], return_inverse=True)
         totals = np.bincount(inv, weights=B[foot])
-        for j in np.where(shot == sh)[0]:
+        rows_here = np.where(shot == sh)[0]
+        listed = np.unique(hkl_key(hkl[rows_here, 0], hkl[rows_here, 1], hkl[rows_here, 2]))
+        for j in rows_here:
             k = hkl_key(*hkl[j])
             x0, x1, y0, y1 = bb[j]
             Bw, kw = B[y0:y1, x0:x1], key[y0:y1, x0:x1]
@@ -112,16 +116,31 @@ def measure_shoeboxes(a):
                 n_absent += 1
                 continue
             own = kw == k
-            rows.append(dict(method=a.method, dataset=a.dataset, refl_id=int(m["refl_ids"][j]), shot=int(sh),
-                             h=hkl[j, 0], k=hkl[j, 1], l=hkl[j, 2], i_true=i_true,
-                             capture_box=Bw[own].sum() / i_true,
-                             foreign_box=Bw[(kw >= 0) & ~own].sum() / i_true))
+            foreign = (kw >= 0) & ~own
+            row = dict(method=a.method, dataset=a.dataset, refl_id=int(m["refl_ids"][j]), shot=int(sh),
+                       h=hkl[j, 0], k=hkl[j, 1], l=hkl[j, 2], i_true=i_true,
+                       capture_box=Bw[own].sum() / i_true, foreign_box=Bw[foreign].sum() / i_true)
+            if masks is not None:
+                valid = np.asarray(masks[j]).reshape(Bw.shape).astype(bool) if Bw.size == masks.shape[1] else None
+                if valid is not None:
+                    is_listed = np.isin(kw, listed)
+                    row.update(capture_valid=Bw[own & valid].sum() / i_true,
+                               foreign_valid=Bw[foreign & valid].sum() / i_true,
+                               foreign_valid_listed=Bw[foreign & valid & is_listed].sum() / i_true,
+                               foreign_valid_unlisted=Bw[foreign & valid & ~is_listed].sum() / i_true,
+                               frac_masked=1.0 - valid.mean())
+            rows.append(row)
         print(f"shot {sh}: {len(rows):,} rows so far", flush=True)
     df = pd.DataFrame(rows)
     df.to_csv(a.out, mode="a", header=not os.path.exists(a.out), index=False)
     print(f"{len(df):,} shoeboxes; {n_absent:,} with no true photons; appended to {a.out}")
     df["bin"] = pd.cut(df.i_true, EDGES, right=False)
     with pd.option_context("display.width", 250):
+        cols = [c for c in ("capture_box", "foreign_box", "capture_valid", "foreign_valid",
+                            "foreign_valid_listed", "foreign_valid_unlisted") if c in df]
+        print(df.groupby("bin", observed=True)[cols].median().round(4).to_string())
+        print("mean, rows with i_true >= 30:")
+        print(df.loc[df.i_true >= 30, cols].mean().round(4).to_string())
         print(df.groupby("bin", observed=True)[["capture_box", "foreign_box"]].describe(
             percentiles=[0.05, 0.5, 0.95]).round(4).to_string())
 
@@ -216,6 +235,10 @@ def main():
     m.add_argument("--shoebox-metadata", default=None,
                    help="a shoebox set's metadata.npy in place of --refl/--expt: capture and foreign photons "
                         "inside each shoebox's own bbox (capture_box, foreign_box), pre-PSF")
+    m.add_argument("--masks", default=None,
+                   help="with --shoebox-metadata: the set's masks.npy, adding the same on the valid pixels "
+                        "(capture_valid, foreign_valid), foreign_valid split by whether the owner is itself "
+                        "a shoebox on that image (listed) or not, and frac_masked")
     m.add_argument("--kernel", default=None, help="kernel.npy from the kernel subcommand (default: pre-PSF only)")
     m.add_argument("--sizes", type=int, nargs="+", default=[15, 21, 25, 31, 41])
     m.add_argument("--run", type=int, default=1)
