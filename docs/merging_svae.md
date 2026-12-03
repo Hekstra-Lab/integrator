@@ -963,24 +963,53 @@ Readings:
 - Representing $G(\lambda)$ by an MLP instead of the Chebyshev series lowers the scale rms from 0.395 to 0.388; the full `LaueMLPScale` reaches 0.352. The remaining advantage therefore needs $(x, y, d)$ jointly with $\lambda$, which the additive decomposition in "What the true scale contains" does not represent; a term smooth in $(\lambda, d)$ jointly, such as Laue partiality at the band edges, is the candidate.
 - With atoms in the model the scale must not carry a free function of $d$, which is degenerate with the atoms' B and $D(s)$ (Fable audit of `svae_refinement`); the $d^2$ arm is the base for that use.
 
-### The lowest rms any scale in $(\lambda, x, y, d)$ reaches
+### The true scale on the observations the model trained on
 
-`true_scale_decomposition.py --within-reflection --flexible` fits $\log s - \log P$ (Kahn, exponent 1) as a free step function of quantile bins, jointly with one offset per reflection; held out means the bins fitted on a random half of the reflections and scored on the other half.
-669,026 observations with $I_\mathrm{true} \ge 1$ in reflections seen more than once, sd($\log s$) 1.076.
+`true_scale_decomposition.py` without `--restrict-to-rb-obs` decomposes every observation of the truth table (1,142,448 rows, 669,026 after the $I_\mathrm{true} \ge 1$ and two-observation cuts), and its `--run-dir` model scale was evaluated there too.
+The shoeboxes hold 225,098 of them, 216,873 after the same cuts; the other observations are extrapolation for a trained scale.
+The "scale rms" column of the tables above (0.352–0.419) and a first version of this section, which put a floor of 0.26 under any scale, were computed on the full table and do not describe the scale the model applies.
+Rescored on the shoebox observations by `pred.py --write-merged-rb-obs` and `true_scale_decomposition.py --within-reflection --restrict-to-rb-obs --rb-obs`:
 
-| scale family | bins | rms in-sample | rms held out |
-|---|---|---|---|
-| $S(\lambda)^{a}\lambda^{b}\sin\theta^{c} P^{e}$ (parametric) | | 0.293 | |
-| free $G(\lambda)$ + $P$ | 100 | 0.270 | 0.270 |
-| free $G(\lambda)$ + $P$ | 400 | 0.264 | 0.264 |
-| free $G(\lambda, d)$ + $P$ | 40 × 20 | 0.260 | 0.261 |
-| free $G(\lambda, x, y)$ + $P$ | 40 × 6 × 6 | 0.266 | 0.268 |
-| free $G(\lambda, x, y, d)$ + $P$ | 20 × 6 × 6 × 10 | 0.325 | 0.328 |
-| free $G(\lambda, x, y, d)$ + $P$ | 40 × 8 × 8 × 20 | 0.252 | 0.260 |
+| fit of the true $\log s$, within reflections | rms (held out) |
+|---|---|
+| none | 0.890 |
+| $S(\lambda)^{a}\lambda^{b}\sin\theta^{c} P^{e}$ | 0.188 |
+| free $G(\lambda)$ + $P$, 100 / 400 quantile bins | 0.175 / 0.163 |
+| free $G(\lambda, d)$ + $P$, 40 × 20 | 0.174 |
+| free $G(\lambda, x, y, d)$ + $P$, 40 × 8 × 8 × 20 | 0.184 |
 
-Readings:
+| trained scale | rms of $e_s = \log s_\mathrm{model} - \log s_\mathrm{true}$, within reflections, $I_\mathrm{true} \ge$ 1 / 100 / 300 |
+|---|---|
+| `LaueMLPScale` (`_mlp`) | 0.128 / 0.098 / 0.093 |
+| $G(\lambda)$ + $P$ (`_pol`) | 0.195 / 0.115 / 0.108 |
+| $G(\lambda)$ + $P$ + $d^2$ (`_pol_d2`) | 0.209 / 0.123 / 0.112 |
 
-- A free $G(\lambda)$ reaches 0.264, below the 0.293 of the spectrum file interpolated at the spot's mean $\lambda$; the effective $G$ is not $S(\bar\lambda)$, and it needs fine $\lambda$ resolution (20 bins leave 0.325, 100 leave 0.270, 400 leave 0.264).
-- Adding $d$, or $(x, y, d)$, to a free $G(\lambda)$ lowers the held-out rms by at most 0.004. There is no term joint in $(\lambda, d)$ of the size open question 1 asked about, and the floor for any scale in these variables is about 0.26.
-- The trained scales sit 0.09–0.14 above that floor (`LaueMLPScale` 0.352, $G(\lambda)$ + $P$ arms 0.387–0.405). The MLP's lead over the additive arms is therefore not a variable the additive form lacks: it is a closer fit within a family both could represent, or a scale compensating for the model's own per-observation integration error.
-- With $\eta$ from the mates' scatter at 0–0.15, the second is indicated: a scale 0.35–0.40 off the truth within reflections would scatter the mates by that much unless each observation's integrated $J_i$ departs from $I_{\mathrm{true},i}$ in step with it. The test is the within-reflection correlation of $\log(J_i / I_{\mathrm{true},i})$ with $\log(s_{\mathrm{model},i} / s_{\mathrm{true},i})$.
+- The MLP's 0.128 is below every step-function fit, including 400 bins in $\lambda$ alone; step functions at these bin counts are upper bounds on the attainable rms, not floors, and the question of a joint $(\lambda, d)$ term is not settled by them.
+- The $G(\lambda)$ + $P$ arms reach the parametric fit (0.195–0.209 against 0.188); the MLP is 0.06 below it.
+
+### Fit and scale errors within and between reflections
+
+From the same join, per observation with $J > 0$: $e_J = \log J - \log I_\mathrm{true}$ (the rb observation fit) and $e_s$ (the scale).
+Within reflections (means removed) at $I_\mathrm{true} \ge 300$:
+
+| arm | rms $e_J$ | rms $e_s$ | CC($e_J$, $e_s$) | mates' $\chi^2/(n-1)$, statistical / with $\eta$ |
+|---|---|---|---|---|
+| `_mlp` | 0.066 | 0.093 | 0.12 | 23.1 / 1.13 |
+| `_pol_d2` | 0.070 | 0.112 | 0.18 | 50.1 / 1.43 |
+| `_pol` | 0.067 | 0.108 | 0.11 | 57.7 / 1.21 |
+
+The fit error does not track the scale error (CC 0.11–0.18), so the scale is not absorbing a per-observation integration error.
+With $\eta$ the mates' $\chi^2/(n-1)$ is 0.88–0.89 over all observations with $I_\mathrm{true} \ge 1$ and 1.13–1.43 for the brightest: $\eta$, fitted per shell over all brightnesses, is set by the weak observations and under-covers the bright mates' scatter by a factor of 1.06–1.20 in $\sigma$.
+
+Between reflections: the per-reflection means of $e_J$ and $e_s$, each with a linear trend in $1/d^2$ removed (the overall $k$ and $B$), for reflections with mean $I_\mathrm{true} \ge 300$:
+
+| arm | rms shared $e_J$ | rms shared $e_s$ | rms of their difference | rms $\sigma_h/x_h$ | ratio |
+|---|---|---|---|---|---|
+| `_mlp` | 0.116 | 0.255 | 0.275 | 0.065 | 4.8 |
+| `_pol_d2` | 0.120 | 0.111 | 0.127 | 0.060 | 2.9 |
+| `_pol` | 0.113 | 0.450 | 0.451 | 0.067 | 6.8 |
+
+- The bright $\sigma_h$ is too small mainly through errors every mate of a reflection shares, which the mates' scatter cannot show and $\eta$ cannot estimate: a shared fit error of 0.11–0.12 in all three arms (against 0.066–0.070 within reflections) and a shared scale error.
+- The shared scale error is a function of $h$ that a merge absorbs into $I_h$: 0.45 without the Lorentz $d^2$ (`_pol`), 0.11 with it (`_pol_d2`), 0.26 for the MLP, whose $d$ input does not reproduce $d^2$. It is the same effect as the CC I of 0.49 against 0.90 in the Lorentz table.
+- For `_pol_d2` the remaining ratio of 2.9 matches the 2–3.6$\times$ bright-end $\sigma$ deficit; its shared fit error (0.12) and shared scale error (0.11) contribute about equally, correlated 0.40.
+- What makes the fit error common to a reflection's observations is open; the window's capture of each spot's true photons (`window_capture.py`) and overlap with neighbouring spots (`mixed_0p25` in the truth table) are the candidates to test.
