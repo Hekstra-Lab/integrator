@@ -49,6 +49,8 @@ mkdir -p "$DEST"
 # refine_traj                dump_refinement_trajectory.py over the svae_refinement
 #                            runs: per-checkpoint PDBs and refinement_trajectory.csv
 #                            (atom RMSD to the true 7LVC, sigma_A, k_sol)
+# svaemerge                  tidy_svaemerge.py over the svae_merging scale arms on
+#                            mos005 and careless's merges of the same shoeboxes
 want=("$@")
 [ ${#want[@]} -eq 0 ] && want=(mono scatter profile_shape profile_anisotropy dials_logs arm_metrics)
 
@@ -461,6 +463,14 @@ if has refine_traj; then
   [ -f "$DEST/sim_truth_joined_mos005_pc.csv.gz" ] && { gzip -dc "$DEST/sim_truth_joined_mos005_pc.csv.gz"; \
     gzip -dc "$tmp/joined.csv.gz" | tail -n +2; } | gzip > "$DEST/sim_truth_joined_mos005svaeref_pc.csv.gz"
   rm -r "$tmp"
+fi
+
+if has svaemerge; then
+  PF=$S/sims/paper_full/mos005; F=$PF/figdata_svaemerge
+  ssh cannon "git -C $REPO pull -q && cd $REPO && $P scripts/figures/tidy_svaemerge.py --src $F \
+    --downstream $PF/figdata_default/downstream --out $F/tidy" || exit 1
+  mkdir -p "$DEST/sim_svaemerge"
+  scp -q "cannon:$F/tidy/*" "$DEST/sim_svaemerge/" && echo "svaemerge <- $F/tidy"
 fi
 
 ls -la "$DEST"

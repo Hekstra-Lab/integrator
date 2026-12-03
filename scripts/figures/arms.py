@@ -58,6 +58,15 @@ LABELS = {
     "svaeref_deconv": r"svae\_refinement, $B$ fixed, deconvolved",
     "svaeref_isoB_rb": r"svae\_refinement, $B$ refined, $i_\mathrm{rb}$",
     "svaeref_isoB_deconv": r"svae\_refinement, $B$ refined, deconvolved",
+    # svae_merging scale arms on mos005 (2026-12), merged rb export; the merge is the model's own
+    "svaemerge_g_rb": r"joint, $G(\lambda)$",
+    "svaemerge_pol_rb": r"joint, $G(\lambda)\,P$",
+    "svaemerge_pol_d2_rb": r"joint, $G(\lambda)\,P\,d^2$",
+    "svaemerge_lammlp_pol_rb": r"joint, MLP$(\lambda)\,P$",
+    "svaemerge_lammlp_pol_d2_rb": r"joint, MLP$(\lambda)\,P\,d^2$",
+    "svaemerge_mlpphi_pol_d2_rb": r"joint, MLP$(\lambda, \phi)\,P\,d^2$",
+    "svaemerge_mlpxy_pol_d2_rb": r"joint, MLP$(\lambda, x, y)\,P\,d^2$",
+    "svaemerge_mlp_rb": r"joint, MLP$(\lambda, x, y, d)$",
 }
 
 # The axis ratio of the profiles each model fits to its OWN bright

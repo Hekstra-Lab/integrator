@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-368 scripts.
+370 scripts.
 
 ## Start here
 
@@ -204,6 +204,7 @@ per job, and it lives in the repo".
 | `figures/fig_sim_refinement_trajectory.py` | svae_refinement's atomic model over training: distance to the true model, sigma_A and k_sol by epoch. |
 | `figures/fig_sim_sampling.py` | Noiseless datsimx spots at each (enSteps, mosDoms) sampling, one figure per mosaic spread. |
 | `figures/fig_sim_sbc.py` | Simulation-based calibration of trained runs: ECDF of the PIT values minus the uniform, with simultaneous 95 % bands. |
+| `figures/fig_sim_scale_errors.py` | Scale and observation-fit errors of the svae_merging scale arms against the simulation's truth. |
 | `figures/fig_sim_shoeboxes.py` | Example shoeboxes of several simulated datasets, one row per dataset, columns at the same laue I/sigma. |
 | `figures/fig_sim_truth_scatter.py` | Integrated intensity against the simulated truth intensity, one panel per prediction set. |
 | `figures/fig_sim_truth_scores.py` | Integrated intensity scored against the simulated truth, per bin of truth intensity, every method on one set of axes. |
@@ -223,6 +224,7 @@ per job, and it lives in the repo".
 | `figures/tidy_pdz2.py` | Reduce the PDZ2 / 1116 electric-field TR-Laue arms to plot-ready tables. |
 | `figures/tidy_poly.py` | Reduce a polychromatic arm to the same plot-ready tables the mono arm writes. |
 | `figures/tidy_shape.py` | Turn a `geom_profile_transfer` JSON into the long-format CSV figtex reads. |
+| `figures/tidy_svaemerge.py` | The svae_merging scale arms on mos005, beside careless's merges of the same shoeboxes, as plot-ready tables. |
 | `figures/tidy_xtal.sh` | The crystallographic metrics of each arm as one long-format CSV. |
 
 ## Simulation and the nanoBragg port
