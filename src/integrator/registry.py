@@ -34,6 +34,7 @@ from integrator.model.distributions import (
     build_gamma,
 )
 from integrator.model.distributions.learned_geom_prior import GMMGeomPriorSurrogate, LearnedBasisGeomPriorSurrogate
+from integrator.model.distributions.streak_pose_profile import StreakPoseProfileSurrogate
 from integrator.model.distributions.quasiconformal_profile import (
     QuasiconformalProfileSurrogate,
 )
@@ -183,6 +184,7 @@ REGISTRY = {
         "streak_kmix_t0_profile": StreakKMixT0ProfileSurrogate,
         "streak_kmix_comet_profile": StreakKMixCometProfileSurrogate,
         "streak_kmix_pose_profile": StreakKMixPoseProfileSurrogate,
+        "streak_pose_profile": StreakPoseProfileSurrogate,
         "streak_kmix_v2_profile": StreakKMixV2ProfileSurrogate,
         "streak_kmix_v2_geom": StreakKMixV2GeomPriorSurrogate,
         "learned_basis_geom_prior_profile": LearnedBasisGeomPriorSurrogate,

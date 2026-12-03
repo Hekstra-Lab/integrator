@@ -1053,6 +1053,7 @@ def _inject_profile_geometry(cfg: dict) -> None:
         "streak_kmix_t0_profile",
         "streak_kmix_comet_profile",
         "streak_kmix_pose_profile",
+        "streak_pose_profile",
         "streak_kmix_v2_profile",
         "quasiconformal_profile",
         "shapelet_profile",
