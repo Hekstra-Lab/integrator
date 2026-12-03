@@ -474,6 +474,8 @@ def main():
                     "amortized_merging",
                     "svae_merging",
                     "svae_difference_merging",
+                    "svae_merging_refinement",
+                    "svae_pixel_refinement",
                     "hierarchical_svae",
                 }
                 if config["integrator"]["name"] in merging_models:
