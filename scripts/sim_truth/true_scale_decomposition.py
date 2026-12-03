@@ -218,13 +218,16 @@ def flexible_stages(t: pl.DataFrame, y: np.ndarray, g: dict, a, key: np.ndarray 
 
 
 def attach_render(t: pl.DataFrame, shoebox_dir: Path, spectrum: Path, n_cells: float, n_domains: int,
-                  max_refl: int | None, seed: int, chunk: int = 512) -> pl.DataFrame:
+                  max_refl: int | None, seed: int, oversample: int = 3, chunk: int = 32) -> pl.DataFrame:
     """Join the shoeboxes to the truth and add log_render: the log of the un-normalised spot
     nanoBragg renders on each shoebox's pixels with the true physics.
 
     The render is `NanoBraggProfileSurrogate._render` (gauss shape, wavelength integrated
     exactly) with the spectrum file on 1 mA knots, `n_cells` cells per axis, the shot's
-    mosaic spread and `n_domains` domains. It carries the spectrum integrated over the
+    mosaic spread, `n_domains` domains and `oversample`^2 subpixels. The gauss form's
+    exponent carries the product of the cell counts, so `n_cells` sets the spot width
+    rather than the crystal size: 7 gives an sd of about 1.3e-3 per Angstrom (three
+    pixels), while datsimx's 100 would give 1e-6, which no pixel grid samples. It carries the spectrum integrated over the
     spot's crossing, polarisation, solid angle and the Lorentz factor of the geometry, so
     its log is the partiality-and-geometry amplitude that a normalised profile discards.
     `max_refl` keeps that many Friedel-separate reflections at random, with all their
@@ -267,14 +270,27 @@ def attach_render(t: pl.DataFrame, shoebox_dir: Path, spectrum: Path, n_cells: f
                                     dtype="float64").to(dev)
     with torch.no_grad():
         sur.log_spectrum.copy_(torch.as_tensor(np.log(np.clip(np.interp(knots, lam_f, s_f), 1e-12, None))))
+    from integrator.physics.nanobragg import render_shoeboxes_continuous, rotation_matrices
+
     rows = t["row"].to_numpy()
-    keys = ["image_num", "H", "K", "L", "bbox.0", "bbox.2", "wavelength", "d"]
     out = np.empty(len(rows))
+    dt = torch.float64
+    rot = rotation_matrices(sur._axes.to(dt), sur._frac.to(dt) * sur.mosaic_rad.to(dt))
+    ys, xs = torch.meshgrid(torch.arange(25, dtype=dt, device=dev), torch.arange(25, dtype=dt, device=dev),
+                            indexing="ij")
     with torch.no_grad():
         for s in range(0, len(rows), chunk):
             r = rows[s:s + chunk]
-            meta = {k: torch.as_tensor(m[k][r].astype(np.float64), device=dev) for k in keys}
-            out[s:s + chunk] = sur._render(meta, None).sum(-1).cpu().numpy()
+            f = lambda k: torch.as_tensor(m[k][r].astype(np.float64), device=dev)  # noqa: E731
+            A = sur._A[sur._image_index(f("image_num"))].to(dt)
+            hkl = torch.stack([f("H"), f("K"), f("L")], -1).round()
+            fpix = f("bbox.0").reshape(-1, 1) + xs.reshape(1, -1)
+            spix = f("bbox.2").reshape(-1, 1) + ys.reshape(1, -1)
+            img = render_shoeboxes_continuous(fpix, spix, sur._detector(dt), sur._s0.to(dt), sur.spectrum, rot,
+                                              torch.einsum("bij,bj->bi", A, hkl), sur.n_cells.to(dt),
+                                              kahn=sur.kahn, polar_vector=sur._e_vec.to(dt),
+                                              oversample=oversample)
+            out[s:s + chunk] = img.sum(-1).cpu().numpy()
     bad = ~(out > 0)
     if bad.any():
         print(f"render: {bad.sum()} shoeboxes render to zero and are dropped")
@@ -499,7 +515,9 @@ def main() -> None:
     ap.add_argument("--render-amplitude", type=Path, default=None,
                     help="a shoebox directory with a physics block: render each observation's un-normalised "
                          "spot with the true physics and add its log sum as a term (attach_render)")
-    ap.add_argument("--render-n-cells", type=float, default=100.0, help="cells per axis (datsimx --Nabc)")
+    ap.add_argument("--render-n-cells", type=float, default=7.0,
+                    help="cells per axis of the gauss render; sets the spot width (see attach_render)")
+    ap.add_argument("--render-oversample", type=int, default=3, help="subpixels per pixel edge")
     ap.add_argument("--render-domains", type=int, default=100, help="mosaic domains (datsimx --mosDoms)")
     ap.add_argument("--render-max-refl", type=int, default=None,
                     help="render the observations of this many reflections chosen at random")
@@ -510,7 +528,7 @@ def main() -> None:
     t = load_observations(a.truth_table, a.truth_mtz, a.min_itrue)
     if a.render_amplitude is not None:
         t = attach_render(t, a.render_amplitude, a.spectrum, a.render_n_cells, a.render_domains,
-                          a.render_max_refl, a.render_seed)
+                          a.render_max_refl, a.render_seed, a.render_oversample)
     if a.restrict_to_rb_obs:
         if a.rb_obs is None:
             raise SystemExit("--restrict-to-rb-obs needs --rb-obs")
