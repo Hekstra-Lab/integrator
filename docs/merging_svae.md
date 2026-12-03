@@ -962,3 +962,25 @@ Readings:
 - The known $d^2$ removes the overall $B$ between merged $I$ and true $F^2$ (16.5 to 2.0 Å²), makes the merged intensities linear in $I_\mathrm{true}$ to within 6% in every brightness bin, and gives the highest CC against the truth of any arm (CC I 0.898 against 0.488). R-free is unchanged, as an overall $B$ is refined by phenix; peak height rises from 2.3 to 2.9.
 - Representing $G(\lambda)$ by an MLP instead of the Chebyshev series lowers the scale rms from 0.395 to 0.388; the full `LaueMLPScale` reaches 0.352. The remaining advantage therefore needs $(x, y, d)$ jointly with $\lambda$, which the additive decomposition in "What the true scale contains" does not represent; a term smooth in $(\lambda, d)$ jointly, such as Laue partiality at the band edges, is the candidate.
 - With atoms in the model the scale must not carry a free function of $d$, which is degenerate with the atoms' B and $D(s)$ (Fable audit of `svae_refinement`); the $d^2$ arm is the base for that use.
+
+### The lowest rms any scale in $(\lambda, x, y, d)$ reaches
+
+`true_scale_decomposition.py --within-reflection --flexible` fits $\log s - \log P$ (Kahn, exponent 1) as a free step function of quantile bins, jointly with one offset per reflection; held out means the bins fitted on a random half of the reflections and scored on the other half.
+669,026 observations with $I_\mathrm{true} \ge 1$ in reflections seen more than once, sd($\log s$) 1.076.
+
+| scale family | bins | rms in-sample | rms held out |
+|---|---|---|---|
+| $S(\lambda)^{a}\lambda^{b}\sin\theta^{c} P^{e}$ (parametric) | | 0.293 | |
+| free $G(\lambda)$ + $P$ | 100 | 0.270 | 0.270 |
+| free $G(\lambda)$ + $P$ | 400 | 0.264 | 0.264 |
+| free $G(\lambda, d)$ + $P$ | 40 × 20 | 0.260 | 0.261 |
+| free $G(\lambda, x, y)$ + $P$ | 40 × 6 × 6 | 0.266 | 0.268 |
+| free $G(\lambda, x, y, d)$ + $P$ | 20 × 6 × 6 × 10 | 0.325 | 0.328 |
+| free $G(\lambda, x, y, d)$ + $P$ | 40 × 8 × 8 × 20 | 0.252 | 0.260 |
+
+Readings:
+
+- A free $G(\lambda)$ reaches 0.264, below the 0.293 of the spectrum file interpolated at the spot's mean $\lambda$; the effective $G$ is not $S(\bar\lambda)$, and it needs fine $\lambda$ resolution (20 bins leave 0.325, 100 leave 0.270, 400 leave 0.264).
+- Adding $d$, or $(x, y, d)$, to a free $G(\lambda)$ lowers the held-out rms by at most 0.004. There is no term joint in $(\lambda, d)$ of the size open question 1 asked about, and the floor for any scale in these variables is about 0.26.
+- The trained scales sit 0.09–0.14 above that floor (`LaueMLPScale` 0.352, $G(\lambda)$ + $P$ arms 0.387–0.405). The MLP's lead over the additive arms is therefore not a variable the additive form lacks: it is a closer fit within a family both could represent, or a scale compensating for the model's own per-observation integration error.
+- With $\eta$ from the mates' scatter at 0–0.15, the second is indicated: a scale 0.35–0.40 off the truth within reflections would scatter the mates by that much unless each observation's integrated $J_i$ departs from $I_{\mathrm{true},i}$ in step with it. The test is the within-reflection correlation of $\log(J_i / I_{\mathrm{true},i})$ with $\log(s_{\mathrm{model},i} / s_{\mathrm{true},i})$.
