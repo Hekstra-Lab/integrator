@@ -929,6 +929,11 @@ class IntegratorCfg:
     # the atoms and the sigma_A/k shell parameters train. For separating the atom
     # update from co-training. None: everything trains.
     atoms_only_from: str | None = None
+    # `svae_pixel_refinement`: no atom steps before this epoch (the accumulated
+    # gradient is discarded), so the atoms do not chase an untrained network; and a
+    # per-epoch multiplicative decay of the atoms' learning rates (1.0: constant).
+    atom_start_epoch: int = 0
+    atom_lr_gamma: float = 1.0
 
     def __post_init__(self):
         if self.data_dim not in ("2d", "3d"):

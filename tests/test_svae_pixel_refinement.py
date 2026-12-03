@@ -140,3 +140,14 @@ def test_atoms_only_from_loads_and_freezes_the_network(tmp_path):
     assert trainable == {"log_d2", "log_sigma"}
     in_opt = [p for g in m._build_optimizer().param_groups for p in g["params"]]
     assert {id(p) for p in in_opt} == {id(m.log_d2), id(m.log_sigma)}
+
+
+def test_no_atom_step_before_atom_start_epoch(tmp_path):
+    m = construct_integrator(_pix_cfg(tmp_path, "latent", atom_start_epoch=5))
+    x0 = m.model_atoms.x.detach().clone()
+    for p in m.model_atoms.refinable()["xyz"]:
+        p._acc = torch.randn_like(p)
+    m._acc_batches = 1
+    m._discard_atom_gradient()
+    assert torch.equal(m.model_atoms.x.detach(), x0)
+    assert all(getattr(p, "_acc", None) is None for p in m.model_atoms.refinable()["xyz"])

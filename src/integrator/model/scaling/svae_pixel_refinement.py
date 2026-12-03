@@ -136,6 +136,8 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         self._atom_opt = torch.optim.Adam(
             [{"params": ps, "lr": lrs[name]} for name, ps in self._atom_groups.items()])
         self.atom_accumulate_batches = int(cfg.atom_accumulate_batches)
+        self.atom_start_epoch = int(cfg.atom_start_epoch)
+        self.atom_lr_gamma = float(cfg.atom_lr_gamma)
         self.w_geometry = float(cfg.atom_restraint_weight)
         self.b_similarity_esd = 5.0
         self._acc_batches = 0
@@ -348,12 +350,23 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         if every <= 0:
             every = max(n_batches, 1)
         if self._acc_batches >= every:
-            self._atom_step(n_batches)
+            if int(getattr(self, "current_epoch", 0)) < self.atom_start_epoch:
+                self._discard_atom_gradient()
+            else:
+                self._atom_step(n_batches)
 
     def on_train_batch_start(self, batch, batch_idx):
         self._last_batch_size = batch[0].shape[0]
         hook = getattr(super(), "on_train_batch_start", None)
         return hook(batch, batch_idx) if hook is not None else None
+
+    def _discard_atom_gradient(self) -> None:
+        for g in self._atom_groups.values():
+            for p in g:
+                p._acc = None
+                p.grad = None
+        self._acc_batches = 0
+        self._acc_obs = 0
 
     def _atom_step(self, n_batches: int) -> None:
         """One Adam step on the atoms from the accumulated data gradient plus the restraints."""
@@ -396,7 +409,13 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
     def on_train_epoch_end(self) -> None:
         super().on_train_epoch_end()
         if self._acc_batches:
-            self._atom_step(int(getattr(self.trainer, "num_training_batches", 0) or self._acc_batches))
+            if int(self.current_epoch) < self.atom_start_epoch:
+                self._discard_atom_gradient()
+            else:
+                self._atom_step(int(getattr(self.trainer, "num_training_batches", 0) or self._acc_batches))
+        if int(self.current_epoch) >= self.atom_start_epoch and self.atom_lr_gamma != 1.0:
+            for g in self._atom_opt.param_groups:
+                g["lr"] *= self.atom_lr_gamma
         self.model_atoms.replace_hydrogens()
         m = self.model_atoms
         row = {"epoch": int(self.current_epoch), "mean_b": float(m.b_iso.mean()),
