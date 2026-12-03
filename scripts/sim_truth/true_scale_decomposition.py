@@ -40,6 +40,12 @@ With --rb-obs, a merged rb export's per-observation table (`pred.py
 scale's error log s_model - log s_true is set beside the observation fit's error
 log J - log I_true and their difference, the mates' scatter.
 
+With --render-amplitude, each observation's un-normalised spot is rendered by nanoBragg
+(`NanoBraggProfileSurrogate._render`, true spectrum, cells and mosaic spread) on its
+shoebox's pixels, and log s is fitted on the log of its sum, alone and beside the terms
+above: how much of log s the geometry and the spectrum across the spot's crossing explain
+once the profile is not normalised.
+
 With --checkpoint, a trained merging run's LaueSpectralScale G(lambda) is evaluated
 at every observation and scored against log s with the overall level removed (a
 gauge of the merge), as rms and CC.
@@ -209,6 +215,70 @@ def flexible_stages(t: pl.DataFrame, y: np.ndarray, g: dict, a, key: np.ndarray 
                      "frac_var_explained": 1 - r_in.var() / y.var(), "rms_resid_heldout": r_out.std(),
                      "n_cells": int(cell.max() + 1), "frac_heldout_scored": float(te.sum() / (~train).sum())})
     return rows
+
+
+def attach_render(t: pl.DataFrame, shoebox_dir: Path, spectrum: Path, n_cells: float, n_domains: int,
+                  max_refl: int | None, seed: int, chunk: int = 512) -> pl.DataFrame:
+    """Join the shoeboxes to the truth and add log_render: the log of the un-normalised spot
+    nanoBragg renders on each shoebox's pixels with the true physics.
+
+    The render is `NanoBraggProfileSurrogate._render` (gauss shape, wavelength integrated
+    exactly) with the spectrum file on 1 mA knots, `n_cells` cells per axis, the shot's
+    mosaic spread and `n_domains` domains. It carries the spectrum integrated over the
+    spot's crossing, polarisation, solid angle and the Lorentz factor of the geometry, so
+    its log is the partiality-and-geometry amplitude that a normalised profile discards.
+    `max_refl` keeps that many Friedel-separate reflections at random, with all their
+    observations, so a within-reflection fit stays valid.
+    """
+    import torch
+
+    from integrator.model.distributions.nanobragg_profile import NanoBraggProfileSurrogate
+
+    m = np.load(shoebox_dir / "metadata.npy", allow_pickle=True).item()
+    m = {k: np.asarray(v.numpy() if hasattr(v, "numpy") else v) for k, v in m.items()}
+    mt = pl.DataFrame({"row": np.arange(len(m["H"])), "image_num": np.rint(m["image_num"]).astype(np.int64),
+                       "h": np.rint(m["H"]).astype(np.int64), "k": np.rint(m["K"]).astype(np.int64),
+                       "l": np.rint(m["L"]).astype(np.int64)})
+    shot_num = np.array([int(str(x).rsplit("_", 1)[-1]) for x in t["shot"].to_list()], dtype=np.int64)
+    t = t.with_columns(pl.Series("shot_num", shot_num), pl.col("h", "k", "l").cast(pl.Int64))
+    best = None
+    for off in (0, -1, 1):
+        j = t.with_columns((pl.col("shot_num") + off).alias("image_num")).join(mt, on=["image_num", "h", "k", "l"])
+        if best is None or len(j) > len(best[1]):
+            best = (off, j)
+    off, t = best
+    print(f"render: {len(t):,} truth rows matched to shoeboxes (image_num = shot + {off})")
+    if max_refl is not None:
+        g = t.select(pl.struct("ah", "ak", "al", "plus").rank("dense").alias("g"))["g"].to_numpy() - 1
+        pick = np.random.default_rng(seed).permutation(g.max() + 1)[:max_refl]
+        t = t.filter(pl.Series(np.isin(g, pick)))
+        print(f"render: kept {len(t):,} observations of {min(max_refl, g.max() + 1):,} reflections")
+
+    spec = pl.read_csv(spectrum)
+    lam_f, s_f = spec["wavelength"].to_numpy(), spec["intensity"].to_numpy()
+    phys = yaml.safe_load((shoebox_dir / "dataset.yaml").read_text())["physics"]
+    lo, hi = float(phys["beam"]["lambda_min"]), float(phys["beam"]["lambda_max"])
+    n_knots = int(round((hi - lo) / 0.001)) + 1
+    knots = np.linspace(lo, hi, n_knots)
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    sur = NanoBraggProfileSurrogate(input_dim=1, output_dim=625, data_dir=str(shoebox_dir), shape="gauss",
+                                    init_n_cells=n_cells, n_domains=n_domains, spectrum_knots=n_knots,
+                                    residual="none", learn_globals=False, checkpoint=False,
+                                    dtype="float64").to(dev)
+    with torch.no_grad():
+        sur.log_spectrum.copy_(torch.as_tensor(np.log(np.clip(np.interp(knots, lam_f, s_f), 1e-12, None))))
+    rows = t["row"].to_numpy()
+    keys = ["image_num", "H", "K", "L", "bbox.0", "bbox.2", "wavelength", "d"]
+    out = np.empty(len(rows))
+    with torch.no_grad():
+        for s in range(0, len(rows), chunk):
+            r = rows[s:s + chunk]
+            meta = {k: torch.as_tensor(m[k][r].astype(np.float64), device=dev) for k in keys}
+            out[s:s + chunk] = sur._render(meta, None).sum(-1).cpu().numpy()
+    bad = ~(out > 0)
+    if bad.any():
+        print(f"render: {bad.sum()} shoeboxes render to zero and are dropped")
+    return t.with_columns(pl.Series("log_render", np.log(np.where(bad, np.nan, out)))).filter(~pl.Series(bad))
 
 
 def join_rb_obs(t: pl.DataFrame, path: Path) -> pl.DataFrame:
@@ -426,10 +496,21 @@ def main() -> None:
                     help="subtract each reflection's mean (Friedel-separate) from log s and from every "
                          "term first: the variance a merging scale has to explain, since a factor that "
                          "depends only on h is absorbed by the merged I_h")
+    ap.add_argument("--render-amplitude", type=Path, default=None,
+                    help="a shoebox directory with a physics block: render each observation's un-normalised "
+                         "spot with the true physics and add its log sum as a term (attach_render)")
+    ap.add_argument("--render-n-cells", type=float, default=100.0, help="cells per axis (datsimx --Nabc)")
+    ap.add_argument("--render-domains", type=int, default=100, help="mosaic domains (datsimx --mosDoms)")
+    ap.add_argument("--render-max-refl", type=int, default=None,
+                    help="render the observations of this many reflections chosen at random")
+    ap.add_argument("--render-seed", type=int, default=0)
     a = ap.parse_args()
 
     phys = yaml.safe_load(a.physics.read_text())
     t = load_observations(a.truth_table, a.truth_mtz, a.min_itrue)
+    if a.render_amplitude is not None:
+        t = attach_render(t, a.render_amplitude, a.spectrum, a.render_n_cells, a.render_domains,
+                          a.render_max_refl, a.render_seed)
     if a.restrict_to_rb_obs:
         if a.rb_obs is None:
             raise SystemExit("--restrict-to-rb-obs needs --rb-obs")
@@ -494,6 +575,19 @@ def main() -> None:
     rows.append({"dataset": a.dataset, "stage": "+residual(x,y,d)", "rms_resid": r.std(),
                  "frac_var_explained": 1 - r.var() / y.var()})
 
+    if a.render_amplitude is not None:
+        lr = t["log_render"].to_numpy()
+        if demean is not None:
+            lr = demean(lr)
+        r = y - lr - (y - lr).mean()
+        rows.append({"dataset": a.dataset, "stage": "render (exponent 1)", "rms_resid": r.std(),
+                     "frac_var_explained": 1 - r.var() / y.var()})
+        for name, cols in (("render", [lr]), ("physical + render", phys_terms + [lr]),
+                           ("physical + render + image", phys_terms + [lr, onehot])):
+            beta, r = fit(y, cols)
+            i_render = 1 if name == "render" else 1 + len(phys_terms)
+            rows.append({"dataset": a.dataset, "stage": name, "rms_resid": r.std(),
+                         "frac_var_explained": 1 - r.var() / y.var(), "exp_render": beta[i_render]})
     if a.flexible:
         rows += flexible_stages(t, y, g, a, key if demean is not None else None)
     if a.rb_obs is not None:
