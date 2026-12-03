@@ -3,7 +3,8 @@
 A merging model's merged rb export (`pred.py --write-merged-rb-obs`) writes each
 observation's y = J / s and its variance v (statistical plus the eta term) beside the
 merged value. This splits the IMAGES at random into two halves, merges each half by
-the same generalised least squares as the export, x_h = sum y/v / sum 1/v, and
+the same generalised least squares as the export, x_h = sum y/v / sum 1/v (or, with
+--student-t-dof, the export's Student-t merge refitted on each half), and
 correlates the halves the way `careless.stats` does for careless's `<base>_xval_0.mtz`:
 
     CChalf   corr(I_1, I_2) over Friedel-separate reflections seen in both halves
@@ -38,7 +39,13 @@ import reciprocalspaceship as rs
 import yaml
 
 
-def half_merge(y: np.ndarray, v: np.ndarray, g: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+def half_merge(y: np.ndarray, v: np.ndarray, g: np.ndarray, n: int,
+               dof: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    if dof is not None:  # the export's Student-t merge, refitted on the half
+        from integrator.cli.utils.merged_rb import student_t_weights
+
+        _, x, w = student_t_weights(y, v, g, n, dof)
+        return x, w > 0
     w = np.bincount(g, 1.0 / v, minlength=n)
     x = np.bincount(g, y / v, minlength=n) / np.where(w > 0, w, 1.0)
     return x, w > 0
@@ -63,6 +70,9 @@ def main() -> None:
     ap.add_argument("--dmin", type=float, default=0.0)
     ap.add_argument("--bins", type=int, default=10)
     ap.add_argument("--repeats", type=int, default=3)
+    ap.add_argument("--student-t-dof", type=float, default=None,
+                    help="merge each half as Student-t with this many degrees of freedom, as an export "
+                         "written with pred.py --merged-rb-student-t-dof was (default: the GLS merge)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
 
@@ -110,8 +120,8 @@ def main() -> None:
     for rep in range(a.repeats):
         half_of_image = dict(zip(images, rng.permutation(len(images)) % 2, strict=True))
         h = np.array([half_of_image[i] for i in img])
-        x1, s1 = half_merge(y[h == 0], v[h == 0], g[h == 0], n)
-        x2, s2 = half_merge(y[h == 1], v[h == 1], g[h == 1], n)
+        x1, s1 = half_merge(y[h == 0], v[h == 0], g[h == 0], n, a.student_t_dof)
+        x2, s2 = half_merge(y[h == 1], v[h == 1], g[h == 1], n, a.student_t_dof)
         both = s1 & s2
         pair_ok = both[pair_p] & both[pair_m]
         for b in range(a.bins):

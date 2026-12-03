@@ -117,3 +117,62 @@ def test_return_obs_is_the_last_pass_and_leaves_the_merge_unchanged():
     g = t["asu_id"]
     x = np.bincount(g, t["y"] / t["v"], minlength=len(I)) / np.bincount(g, 1 / t["v"], minlength=len(I))
     np.testing.assert_allclose(x, res.I, rtol=1e-10)
+
+
+def _contaminate(obs, I, frac=0.05, photons=4000.0, seed=5):
+    """A neighbour's spot on the valid pixels of a random `frac` of the observations."""
+    g = np.random.default_rng(seed)
+    n = len(obs["asu_id"])
+    hit = g.random(n) < frac
+    prof = obs["profile"][0].numpy()
+    extra = g.poisson(photons * prof[None, :] * np.ones((hit.sum(), 1))).astype(np.float32)
+    counts = obs["counts"].clone()
+    counts[torch.as_tensor(hit)] += torch.as_tensor(extra)
+    return {**obs, "counts": counts}, hit
+
+
+def test_student_t_downweights_contaminated_observations():
+    obs, I = _simulate(n_hkl=400, seed=6)
+    dirty, hit = _contaminate(obs, I)
+    gauss = merge(dirty, len(I), x_init=I.copy(), n_iter=3, n_shells=4)
+    robust = merge(dirty, len(I), x_init=I.copy(), n_iter=3, n_shells=4, student_t_dof=4.0, return_obs=True)
+    asu = obs["asu_id"].numpy()
+    touched = np.bincount(asu, hit, minlength=len(I)) > 0
+    # the contaminated observations lose most of their weight, the clean ones keep it
+    u = robust.obs_table["u"]
+    assert np.median(u[hit]) < 0.2
+    assert np.median(u[~hit]) > 0.9
+    # and the reflections they belong to are no longer pulled up
+    err_g = np.median(np.abs(gauss.I[touched] - I[touched]))
+    err_t = np.median(np.abs(robust.I[touched] - I[touched]))
+    assert err_t < 0.3 * err_g, (err_t, err_g)
+    # the down-weighted outliers do not inflate eta as they do for the Gaussian merge
+    assert np.all(robust.eta < gauss.eta + 1e-12)
+
+
+def test_student_t_is_calibrated_on_clean_data_and_tends_to_the_gls_merge():
+    obs, I = _simulate(seed=7)
+    t64 = merge(obs, len(I), x_init=I.copy(), n_iter=3, n_shells=4, student_t_dof=64.0)
+    z = (t64.I - I) / t64.sigI
+    assert 0.9 < z.std() < 1.1
+    gauss = merge(obs, len(I), x_init=I.copy(), n_iter=3, n_shells=4)
+    big = merge(obs, len(I), x_init=I.copy(), n_iter=3, n_shells=4, student_t_dof=1e8)
+    np.testing.assert_allclose(big.I, gauss.I, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(big.sigI, gauss.sigI, rtol=1e-5)
+
+
+def test_student_t_leaves_a_single_observation_at_full_weight():
+    from integrator.cli.utils.merged_rb import student_t_weights
+
+    y = np.array([10.0, 11.0, 50.0, 7.0])
+    v = np.ones(4)
+    g = np.array([0, 0, 0, 1])
+    u, x, _ = student_t_weights(y, v, g, 2, dof=4.0)
+    assert u[3] == 1.0 and x[1] == 7.0
+    assert u[2] < 0.1 < u[0]
+
+
+def test_student_t_dof_must_be_positive():
+    obs, I = _simulate(n_hkl=20)
+    with pytest.raises(ValueError):
+        merge(obs, len(I), x_init=I, student_t_dof=0.0)

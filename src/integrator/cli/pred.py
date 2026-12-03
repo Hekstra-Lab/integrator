@@ -105,6 +105,15 @@ def parse_args():
         "which is then left as it is. Off by default.",
     )
     parser.add_argument(
+        "--merged-rb-student-t-dof",
+        type=float,
+        default=None,
+        help="With --write-merged-rb-mtz, merge each reflection's observations as "
+        "Student-t with this many degrees of freedom (iteratively reweighted, as careless's "
+        "--studentt-likelihood-dof) instead of the Gaussian GLS, so observations far from "
+        "their mates lose weight. Give the export its own name. Off by default.",
+    )
+    parser.add_argument(
         "--refine-atoms",
         type=str,
         default=None,
@@ -167,13 +176,14 @@ def parse_args():
 
 
 def _write_merged_rb(integrator, data_loader, metadata_path, crystal_yaml, out_path,
-                     obs_path=None, write_mtz=True):
+                     obs_path=None, write_mtz=True, student_t_dof=None):
     """The merged rb export of a merging model (`integrator.cli.utils.merged_rb`).
 
     With `obs_path`, also the last pass's per-observation fit as a CSV (identifiers,
     J, y = J / s, variances, the scale and the merged value), for scoring the scale
     and the observation fits against a simulation's truth. `write_mtz=False` writes
     only that table, leaving an existing MTZ and its eta table untouched.
+    `student_t_dof` merges by Student-t instead of the Gaussian GLS (`merged_rb.merge`).
     """
     import csv
     from pathlib import Path
@@ -195,7 +205,8 @@ def _write_merged_rb(integrator, data_loader, metadata_path, crystal_yaml, out_p
         loader = data_loader.predict_dataloader()
     logger.info("merged rb: collecting observations")
     obs, x_model = collect_observations(integrator, loader, device)
-    res = merge(obs, len(x_model), x_model, device=str(device), return_obs=obs_path is not None)
+    res = merge(obs, len(x_model), x_model, device=str(device), return_obs=obs_path is not None,
+                student_t_dof=student_t_dof)
     if obs_path is not None:
         tab = res.obs_table
         with open(obs_path, "w", newline="") as fh:
@@ -531,6 +542,7 @@ def main():
                             rb_path,
                             obs_path=obs_path if need_obs else None,
                             write_mtz=need_rb,
+                            student_t_dof=args.merged_rb_student_t_dof,
                         )
                 elif need_merged:
                     from integrator.cli.utils.merged_mtz_writer import (

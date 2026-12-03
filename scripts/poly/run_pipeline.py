@@ -153,6 +153,12 @@ def parse_args():
              "each in its own merged_score[_rb] directory.",
     )
     p.add_argument(
+        "--merged-rb-student-t-dof", type=float, default=None,
+        help="with --merged-export rb: merge the rb export as Student-t with this many degrees "
+             "of freedom (pred.py --merged-rb-student-t-dof), written as merged_rb_t<dof>.mtz "
+             "and scored in merged_score_rb_t<dof>, beside the Gaussian export. Off by default.",
+    )
+    p.add_argument(
         "--phenix-eff1", type=Path, default=None,
         help="pass-1 eff in place of phenix.eff1, e.g. the I-column variant "
              "(reference_data/*_fixedfree_I.eff) for refining a merged MTZ on its "
@@ -887,12 +893,15 @@ def run_merged_model(cfg, run_dir: Path, steps, args) -> None:
     for ckpt in ckpts:
         e = epoch_of(ckpt)
         rb = getattr(args, "merged_export", "posterior") == "rb"
-        mtz = pred_dir / f"epoch_{e:04d}" / ("merged_rb.mtz" if rb else "merged.mtz")
+        dof = getattr(args, "merged_rb_student_t_dof", None) if rb else None
+        rb_name = "merged_rb" + (f"_t{dof:g}" if dof is not None else "")
+        mtz = pred_dir / f"epoch_{e:04d}" / (f"{rb_name}.mtz" if rb else "merged.mtz")
         if "predict" in steps:
             cmd = (f"python -m integrator.cli.pred -v --run-dir {run_dir} --ckpt {ckpt} "
-                   f"--write-merged-mtz merged.mtz" + (" --write-merged-rb-mtz merged_rb.mtz" if rb else ""))
+                   f"--write-merged-mtz merged.mtz" + (f" --write-merged-rb-mtz {rb_name}.mtz" if rb else "")
+                   + (f" --merged-rb-student-t-dof {dof:g} --write-merged-rb-obs" if dof is not None else ""))
             run(in_env(cmd, pcfg.get("env")), dry=args.dry_run)
-        work = mtz.parent / ("merged_score_rb" if rb else "merged_score")
+        work = mtz.parent / (rb_name.replace("merged_rb", "merged_score_rb") if rb else "merged_score")
         merged = work / "merged_0.mtz"
         if not args.dry_run:
             if not mtz.exists():

@@ -41,6 +41,16 @@ which for a known background and fixed weights is the weighted least squares fit
 to all of h's pixels at once, since each J_i is that observation's sufficient
 statistic. x_h, eta and the weights are iterated from the model's own E[I_h].
 Negative x_h are kept; amplitudes come from French-Wilson.
+
+With `student_t_dof` = nu (default off), each y_i is instead Student-t about x_h with
+scale v_i, fitted by iteratively reweighted least squares as careless's
+`--studentt-likelihood-dof` is: u_i = (nu + 1) / (nu + r_i^2) multiplies observation
+i's precision, x_h = Sum u y / v / Sum u / v and sigma_h^2 = 1 / Sum u / v. The
+residual is leave-one-out, r_i^2 = (y_i - x_{h,-i})^2 / (v_i + 1 / Sum_{j != i} u_j / v_j),
+so an observation does not vouch for itself and a reflection seen once keeps u = 1.
+eta is then estimated from Sum u (y - x_h)^2 / v = Sum (n_h - 1), the Student-t scale
+equation, with the previous pass's u, so the outliers that are down-weighted do not
+also inflate every mate's variance.
 """
 
 from __future__ import annotations
@@ -111,30 +121,33 @@ def _gls(y: np.ndarray, v: np.ndarray, g: np.ndarray, n_groups: int) -> tuple[np
     return x, wsum
 
 
-def estimate_eta(y, v_stat, g, n_groups, shell, n_shells, iters: int = 50) -> np.ndarray:
+def estimate_eta(y, v_stat, g, n_groups, shell, n_shells, iters: int = 50,
+                 u: np.ndarray | None = None) -> np.ndarray:
     """eta per shell such that the mates' chi^2 equals its degrees of freedom.
 
     For each shell, over reflections with more than one observation, find eta^2 >= 0
     with Sum_h Sum_i (y_i - x_h)^2 / v_i = Sum_h (n_h - 1), v_i = v_stat_i + eta^2 x_h^2
     and x_h the GLS mean under those v. The sum falls as eta^2 rises, so bisection
     finds the root; where the statistical variance alone already gives chi^2 below
-    its degrees of freedom, eta is 0.
+    its degrees of freedom, eta is 0. With `u` (Student-t weights), v_i is divided by
+    u_i throughout, which makes the condition the Student-t scale equation.
     """
     n_h = np.bincount(g, minlength=n_groups)
+    u = np.ones_like(y) if u is None else u
     eta = np.zeros(n_shells)
     for k in range(n_shells):
         sel = (shell == k) & (n_h[g] > 1)
         if sel.sum() < 10:
             continue
-        ys, vs, gs = y[sel], v_stat[sel], g[sel]
+        ys, vs, gs, us = y[sel], v_stat[sel], g[sel], u[sel]
         _, gi = np.unique(gs, return_inverse=True)
         ng = gi.max() + 1
         dof = np.bincount(gi, minlength=ng).sum() - ng
 
-        def chi2(e2, ys=ys, vs=vs, gi=gi, ng=ng):
-            x, _ = _gls(ys, vs, gi, ng)
+        def chi2(e2, ys=ys, vs=vs, us=us, gi=gi, ng=ng):
+            x, _ = _gls(ys, vs / us, gi, ng)
             for _ in range(3):  # x and v depend on each other
-                v = vs + e2 * np.maximum(x[gi], 0.0) ** 2
+                v = (vs + e2 * np.maximum(x[gi], 0.0) ** 2) / us
                 x, _ = _gls(ys, v, gi, ng)
             return float(np.sum((ys - x[gi]) ** 2 / v))
 
@@ -150,6 +163,32 @@ def estimate_eta(y, v_stat, g, n_groups, shell, n_shells, iters: int = 50) -> np
     return eta
 
 
+def student_t_weights(y: np.ndarray, v: np.ndarray, g: np.ndarray, n_groups: int, dof: float,
+                      iters: int = 20, tol: float = 1e-6) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """IRLS for a Student-t merge: weights u, merged x and Sum u / v per group.
+
+    u_i = (dof + 1) / (dof + r_i^2) with the leave-one-out residual
+    r_i^2 = (y_i - x_{h,-i})^2 / (v_i + 1 / W_{h,-i}), W_{h,-i} = Sum_{j != i} u_j / v_j;
+    an observation alone in its group keeps u = 1.
+    """
+    u = np.ones_like(y)
+    for _ in range(iters):
+        w = u / v
+        W = np.bincount(g, w, minlength=n_groups)
+        S = np.bincount(g, w * y, minlength=n_groups)
+        W_loo = W[g] - w
+        alone = W_loo <= 1e-300 * np.maximum(W[g], 1e-300)
+        x_loo = (S[g] - w * y) / np.where(alone, 1.0, W_loo)
+        r2 = (y - x_loo) ** 2 / (v + 1.0 / np.where(alone, 1.0, W_loo))
+        u_new = np.where(alone, 1.0, (dof + 1.0) / (dof + r2))
+        done = np.max(np.abs(u_new - u)) < tol
+        u = u_new
+        if done:
+            break
+    x, wsum = _gls(y, v / u, g, n_groups)
+    return u, x, wsum
+
+
 @dataclass
 class MergedRB:
     I: np.ndarray        # (n_hkl,) merged intensity
@@ -158,6 +197,7 @@ class MergedRB:
     eta: np.ndarray      # (n_shells,) relative scale error per shell
     shell_edges: np.ndarray  # (n_shells + 1,) in 1/d^2
     obs_table: dict[str, np.ndarray] | None = None  # per observation, with return_obs
+    student_t_dof: float | None = None
 
 
 def merge(
@@ -170,6 +210,7 @@ def merge(
     device: str = "cpu",
     chunk: int = 65536,
     return_obs: bool = False,
+    student_t_dof: float | None = None,
 ) -> MergedRB:
     """Iterate weights, eta and the GLS merge from the model's own E[I_h].
 
@@ -179,8 +220,14 @@ def merge(
 
     With `return_obs`, `obs_table` holds the last pass's per-observation y = J / s,
     J, v_stat, v, the scale and the merged value x_h, beside any identifier columns
-    `collect_observations` kept (refl_ids, image_num, H, K, L, wavelength).
+    `collect_observations` kept (refl_ids, image_num, H, K, L, wavelength), and with
+    `student_t_dof` the Student-t weight u of each observation.
+
+    `student_t_dof` (default None: the Gaussian GLS merge) merges each reflection's
+    observations as Student-t with that many degrees of freedom (module docstring).
     """
+    if student_t_dof is not None and not student_t_dof > 0:
+        raise ValueError("student_t_dof must be positive")
     if n_iter < 1:
         raise ValueError("n_iter must be at least 1")
     g = obs["asu_id"].cpu().numpy().astype(np.int64)
@@ -190,6 +237,7 @@ def merge(
     x = np.asarray(x_init, dtype=np.float64).copy()
     Vp = obs.get("Vp")
     eta = np.zeros(n_shells)
+    u = np.ones(len(g))
     for it in range(n_iter):
         ys, vs = [], []
         for a in range(0, len(g), chunk):
@@ -206,12 +254,19 @@ def merge(
             vs.append(vstat.double().cpu().numpy())
         y, v_stat = np.concatenate(ys), np.concatenate(vs)
         if estimate_scale_error:
-            eta = estimate_eta(y, v_stat, g, n_hkl, shell, n_shells)
+            eta = estimate_eta(y, v_stat, g, n_hkl, shell, n_shells,
+                               u=u if student_t_dof is not None else None)
         v = v_stat + (eta[shell] ** 2) * np.maximum(x[g], 0.0) ** 2
-        x_new, wsum = _gls(y, v, g, n_hkl)
+        if student_t_dof is None:
+            x_new, wsum = _gls(y, v, g, n_hkl)
+        else:
+            u, x_new, wsum = student_t_weights(y, v, g, n_hkl, student_t_dof)
         seen = wsum > 0
         x[seen] = x_new[seen]
         logger.info("merged rb pass %d: eta per shell %s", it + 1, np.round(eta, 3).tolist())
+        if student_t_dof is not None:
+            logger.info("merged rb pass %d: Student-t (dof %g) u < 0.5 for %d of %d observations", it + 1,
+                        student_t_dof, int((u < 0.5).sum()), len(u))
     n_obs = np.bincount(g, minlength=n_hkl)
     sig = np.where(wsum > 0, 1.0 / np.sqrt(np.maximum(wsum, 1e-300)), 0.0)
     table = None
@@ -220,7 +275,10 @@ def merge(
         table = {k: obs[k].cpu().numpy() for k in ID_KEYS if k in obs}
         table.update(asu_id=g, d=obs["d"].cpu().numpy(), scale=s_obs, y=y, J=y * s_obs,
                      v_stat=v_stat, v=v, x_h=x[g], shell=shell)
-    return MergedRB(I=x, sigI=sig, n_obs=n_obs, eta=eta, shell_edges=edges, obs_table=table)
+        if student_t_dof is not None:
+            table["u"] = u
+    return MergedRB(I=x, sigI=sig, n_obs=n_obs, eta=eta, shell_edges=edges, obs_table=table,
+                    student_t_dof=student_t_dof)
 
 
 @torch.no_grad()
