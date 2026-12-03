@@ -97,6 +97,7 @@ from integrator.model.scaling.svae_merging_refinement import (
 from integrator.model.scaling.svae_pixel_refinement import (
     SVAEPixelRefinementIntegrator,
 )
+from integrator.model.scaling.svae_pixel_scale_feedback import SVAEPixelScaleFeedbackIntegrator
 from integrator.model.scaling.svae_pixel_collapsed_refinement import (
     SVAEPixelCollapsedRefinementIntegrator,
 )
@@ -152,6 +153,7 @@ REGISTRY = {
         # the atom step collapsed onto per-reflection likelihoods and solved at epoch
         # ends (D/Sigma by the free-set marginal, atoms by L-BFGS); network without feedback
         "svae_pixel_collapsed_refinement": SVAEPixelCollapsedRefinementIntegrator,
+        "svae_pixel_scale_feedback": SVAEPixelScaleFeedbackIntegrator,
         "hierarchical_scaling": HierarchicalScalingIntegrator,
         "conjugate": ConjugateIntegrator,
         # the merging branch's variant, a different model that also

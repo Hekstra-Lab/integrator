@@ -948,6 +948,18 @@ class IntegratorCfg:
     marginal_nodes: int = 96
     marginal_width: float = 8.0
     atom_lr_gamma: float = 1.0
+    # `svae_pixel_scale_feedback`: one unknown scale per `scale_group` (a metadata column,
+    # passed by the loader's extra_columns), estimated at epoch ends from
+    # `scale_group_start_epoch` every `scale_group_every` epochs by weighted least squares
+    # against a reference per reflection: the mates' leave-one-out merge, plus the refined
+    # atoms' sigma_A prediction with precision weight `scale_feedback_weight` (0: scaling
+    # from redundancy alone, the merge-then-refine control). Groups with fewer than
+    # `scale_group_min_obs` usable observations keep their scale.
+    n_scale_groups: int = 0
+    scale_feedback_weight: float = 0.0
+    scale_group_start_epoch: int = 1
+    scale_group_every: int = 1
+    scale_group_min_obs: int = 3
 
     def __post_init__(self):
         if self.data_dim not in ("2d", "3d"):

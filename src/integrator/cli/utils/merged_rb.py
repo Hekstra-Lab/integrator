@@ -65,7 +65,7 @@ from torch import Tensor
 logger = logging.getLogger(__name__)
 EPS = 1e-6
 # metadata columns collect_observations keeps, when present, to identify each observation
-ID_KEYS = ("refl_ids", "image_num", "H", "K", "L", "wavelength")
+ID_KEYS = ("refl_ids", "image_num", "H", "K", "L", "wavelength", "scale_group", "true_group_scale")
 
 
 def fit_observations(
