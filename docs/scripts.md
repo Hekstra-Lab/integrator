@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-365 scripts.
+367 scripts.
 
 ## Start here
 
@@ -255,6 +255,7 @@ per job, and it lives in the repo".
 | `sim_truth/learned_params_vs_truth.py` | Learned Wilson spectrum G(lambda) and learned profile parameters of trained runs, against the simulation's truth. |
 | `sim_truth/pixel_noise_check.py` | Whether the shoeboxes' pixels are what the likelihood assumes: independent Poisson about a flat background. |
 | `sim_truth/prior_check.py` | Prior checks of trained runs' Wilson intensity prior: against the simulation's true intensities, and prior-predictively. |
+| `sim_truth/refine_offline_vs_truth.py` | Refine a start model against one merged MTZ with TorchRef, and score it and phenix's model against the true atoms. |
 | `sim_truth/sbc_exact_check.py` | Check of the SBC pipeline itself: PIT values under the exact posterior of one latent given the true values of the others. |
 | `sim_truth/sbc_ranks.py` | PIT values of the true latents of an `sbc_simulate.py` dataset under a trained run's posteriors. |
 | `sim_truth/sbc_simulate.py` | Shoeboxes drawn from a trained run's own generative model, for simulation-based calibration (SBC). |
@@ -263,6 +264,7 @@ per job, and it lives in the repo".
 | `sim_truth/score_merged_vs_truth.py` | Merged structure factors scored against the simulation's true F(+) and F(-), per resolution shell. |
 | `sim_truth/score_models_vs_truth.py` | Atomic models against the model a simulation was made from: positions and B-factors. |
 | `sim_truth/simulate.sbatch` | Simulate the rows of a grid with datsimx (Laue stills by default, or MODE=rotation): noiseless truth, a noisy copy, a truth table, a manifest. |
+| `sim_truth/solvent_unit_check.py` | How well SFcalculator's F from the TRUE atoms reproduces a simulation's true F, by solvent setting. |
 | `sim_truth/true_scale_decomposition.py` | The true per-observation Laue scale of a datsimx row, decomposed into physical terms. |
 | `sim_truth/truth_table.py` | Per-reflection truth from a datsimx `--noNoise --waveImg` run: one row per (shot, hkl). |
 | `sim_truth/window_capture.py` | Fraction of each reflection's true photons inside a square window, per window size. |

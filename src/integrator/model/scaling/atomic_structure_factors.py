@@ -52,6 +52,8 @@ class AtomicStructureFactors(nn.Module):
         atom_sigma_prior: float | None = None,
         n_shells: int = 20,
         anisou: str = "keep",
+        solvent_units: str = "grid",
+        solvent_dmin_nonzero: float = 3.0,
     ):
         super().__init__()
         cls = _anomalous_sfcalculator_cls()
@@ -97,8 +99,19 @@ class AtomicStructureFactors(nn.Module):
         self.bulk_solvent = bulk_solvent
         if bulk_solvent:
             self.sfcalc.calc_fprotein()
-            self.sfcalc.calc_fsolvent()
-            self.register_buffer("F_mask", self.sfcalc.Fmask_asu.detach().clone())
+            self.sfcalc.calc_fsolvent(dmin_nonzero=float(solvent_dmin_nonzero))
+            f_mask = self.sfcalc.Fmask_asu.detach().clone()
+            # SFcalculator's mask transform is an unnormalised sum over FFT grid points
+            # and the grid follows dmin (|F_mask| is 6.4x larger at 1.63 A than at 3 A on
+            # 7LVC), so `grid` leaves k_sol without a fixed unit. `e_per_A3` multiplies by
+            # V_cell / N_grid, the voxel volume, so k_sol is a solvent density in e/A^3
+            # (mmtbx's convention, about 0.33-0.40) whatever dmin is.
+            if solvent_units == "e_per_A3":
+                n_grid = float(np.prod(self.sfcalc.gridsize))
+                f_mask = f_mask * (float(self.sfcalc.unit_cell.volume) / n_grid)
+            elif solvent_units != "grid":
+                raise ValueError(f"solvent_units must be 'grid' or 'e_per_A3', got {solvent_units!r}")
+            self.register_buffer("F_mask", f_mask)
             self.raw_k_sol = nn.Parameter(_softplus_inverse(torch.tensor(k_sol_init)))
             self.raw_B_sol = nn.Parameter(_softplus_inverse(torch.tensor(B_sol_init)))
 
