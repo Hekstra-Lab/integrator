@@ -1,0 +1,126 @@
+"""`LaueKnownPhysicsScale`: log s = log G(lambda) + log P, P with its physical sign.
+
+The decomposition of mos005's true scale (`true_scale_decomposition.py
+--within-reflection`) found the spectrum and the polarisation, entering as P^1.00,
+and nothing else smooth. These tests pin the polarisation term to the Kahn factor
+computed from unit vectors, its sign (it multiplies the rate, the opposite of
+`LaueSpectralScale(polarization=True)`), the spectrum warm start, and the build
+through `construct_integrator`.
+"""
+
+import math
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from integrator.model.scaling.chebyshev_scale import (
+    LaueKnownPhysicsScale,
+    LaueSpectralScale,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+BEAM = (2074.5, 2181.5)
+PIX_MM, DIST_MM = 0.075, 169.8
+
+
+def _geometry(n=500, seed=0):
+    """Detector positions, and the lambda, d that put each at its true 2 theta."""
+    g = np.random.default_rng(seed)
+    x = g.uniform(0, 4148, n)
+    y = g.uniform(0, 4362, n)
+    lab = np.stack([(x - BEAM[0]) * PIX_MM, -(y - BEAM[1]) * PIX_MM, np.full(n, -DIST_MM)], 1)
+    u = lab / np.linalg.norm(lab, axis=1, keepdims=True)
+    two_theta = np.arccos(np.clip(u @ np.array([0.0, 0.0, -1.0]), -1, 1))
+    lam = g.uniform(1.02, 1.18, n)
+    d = lam / (2 * np.sin(two_theta / 2))
+    return x, y, lam, d, u
+
+
+def _t(*a):
+    return [torch.as_tensor(v, dtype=torch.float32) for v in a]
+
+
+def test_the_polarisation_is_the_kahn_factor():
+    """Against f (1 - (u.e)^2) + (1 - f)(1 - (u.n)^2), E along the fast axis."""
+    x, y, lam, d, u = _geometry()
+    f = 0.999
+    e, n = np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0])
+    want = np.log(f * (1 - (u @ e) ** 2) + (1 - f) * (1 - (u @ n) ** 2))
+    s = LaueKnownPhysicsScale(polarisation_fraction=f, e_axis_deg=0.0, beam_center=list(BEAM),
+                              lambda_min=1.01, lambda_max=1.19, degree=6)
+    got = s.log_polarisation(*_t(lam, x, y, d)).numpy()
+    assert np.allclose(got, want, atol=1e-4)
+
+
+def test_the_polarisation_multiplies_the_rate():
+    """Scattering along the electric vector is suppressed: P < 1 there, P = 1 along the beam."""
+    s = LaueKnownPhysicsScale(polarisation_fraction=1.0, beam_center=list(BEAM),
+                              lambda_min=1.01, lambda_max=1.19, degree=6)
+    lam = torch.tensor([1.1, 1.1])
+    # 2 theta = 90 deg along +x (the electric vector), and straight through
+    d = lam / (2 * math.sin(math.pi / 4))
+    x = torch.tensor([BEAM[0] + 3000.0, BEAM[0]])
+    y = torch.tensor([BEAM[1], BEAM[1]])
+    d = torch.tensor([float(d[0]), 1e6])
+    P = torch.exp(s.log_polarisation(lam, x, y, d))
+    assert float(P[0]) < 1e-3 and abs(float(P[1]) - 1.0) < 1e-6
+    # with a zero spectrum the whole scale is P, so s < 1 where P < 1
+    assert float(s(lam, x, y, d)[0]) < 1e-3
+    # the parent's polarization term is the inverse, which is why this class exists
+    p = LaueSpectralScale(polarization=True, polarization_fraction=1.0, beam_center=list(BEAM),
+                          lambda_min=1.01, lambda_max=1.19, degree=6)
+    assert float(p(lam, x, y, d)[0]) > 1.0
+
+
+def test_the_spectrum_starts_at_the_file(tmp_path):
+    lam = np.linspace(1.0, 1.2, 201)
+    inten = np.exp(-((lam - 1.1) / 0.04) ** 2) + 0.05
+    f = tmp_path / "spec.csv"
+    np.savetxt(f, np.column_stack([lam, inten]), delimiter=",", header="wavelength,intensity", comments="")
+    s = LaueKnownPhysicsScale(spectrum_file=str(f), lambda_min=1.01, lambda_max=1.19, degree=12,
+                              beam_center=list(BEAM), freeze_spectrum=True)
+    grid = torch.linspace(1.02, 1.18, 50)
+    got = s.spectrum.get_log_G(grid).detach().numpy()
+    want = np.log(np.interp(grid.numpy(), lam, inten))
+    assert np.max(np.abs(got - want)) < 0.05
+    assert not s.spectrum.c.requires_grad
+
+
+def test_nothing_else_is_free():
+    s = LaueKnownPhysicsScale(lambda_min=1.01, lambda_max=1.19, degree=10, beam_center=list(BEAM))
+    assert [n for n, p in s.named_parameters() if p.requires_grad] == ["spectrum.c"]
+    assert s.residual is None
+
+
+def test_the_keys_default_off():
+    from dataclasses import fields
+
+    from integrator.configs.integrator import IntegratorCfg
+
+    f = {x.name: x for x in fields(IntegratorCfg)}
+    assert f["scale_laue_known_physics"].default is False
+    assert f["scale_known_spectrum_file"].default is None
+
+
+def test_it_reaches_the_merge_through_the_factory():
+    """Per the repo rule: a new config is tested through `construct_integrator`."""
+    import yaml
+
+    from integrator.utils.factory_utils import construct_integrator
+
+    cfg = yaml.safe_load((ROOT / "tests" / "configs" / "sim_laue_physical.yaml").read_text())
+    args = cfg["integrator"]["args"]
+    args["scale_laue_physical"] = False
+    args["scale_laue_known_physics"] = True
+    args["scale_known_polarisation_fraction"] = 0.999
+    model = construct_integrator(cfg)
+    assert isinstance(model.scale_fn, LaueKnownPhysicsScale)
+    meta = {
+        "wavelength": torch.tensor([1.05, 1.15]),
+        "xyzcal.px.0": torch.tensor([100.0, 3000.0]),
+        "xyzcal.px.1": torch.tensor([200.0, 1000.0]),
+        "d": torch.tensor([2.0, 3.0]),
+    }
+    s = model._get_scale(meta, torch.device("cpu"))
+    assert s.shape == (2,) and torch.all(s > 0)

@@ -803,6 +803,16 @@ class IntegratorCfg:
     # layers, dmin. Pairs with the polychromatic_data loader + monochromatic_wilson
     # (resolution-only) prior; F^2 (I_h) is wavelength-independent.
     scale_laue_spectral: bool = False
+    # LaueKnownPhysicsScale: log s = log G(lambda) + log P, the polarisation supplied
+    # with its physical sign (P multiplies the rate) from the beam's polarised
+    # fraction and the electric vector's angle from the detector fast axis; G is the
+    # same Chebyshev as scale_laue_spectral (scale_spectrum_degree, scale_lambda_*),
+    # optionally started from a measured spectrum file and frozen. Takes precedence
+    # over scale_laue_spectral. Off by default.
+    scale_laue_known_physics: bool = False
+    scale_known_polarisation_fraction: float = 0.999
+    scale_known_e_axis_deg: float = 0.0
+    scale_known_spectrum_file: str | None = None
     scale_spectrum_degree: int = 40
     # Warm-start G(lambda) from a trained polychromatic_wilson model: an ABSOLUTE
     # path to a file with key 'c' (scripts/extract_spectrum.py from its

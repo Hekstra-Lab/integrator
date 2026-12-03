@@ -55,6 +55,7 @@ from integrator.model.integrators.integrator_utils import (
 )
 from integrator.model.scaling.chebyshev_scale import (
     ChebyshevScale,
+    LaueKnownPhysicsScale,
     LaueMLPScale,
     LauePhysicalScale,
     LaueSpectralScale,
@@ -189,7 +190,22 @@ class AmortizedMergingIntegrator(BaseIntegrator):
         self.scale_restraint_weight = float(
             getattr(cfg, "scale_absorption_restraint", 0.0)
         )
-        if getattr(cfg, "scale_laue_spectral", False):
+        if getattr(cfg, "scale_laue_known_physics", False):
+            # spectrum learned, polarisation supplied with its physical sign; a
+            # LaueSpectralScale subclass, so _get_scale's branch for it applies
+            self.scale_fn = LaueKnownPhysicsScale(
+                polarisation_fraction=cfg.scale_known_polarisation_fraction,
+                e_axis_deg=cfg.scale_known_e_axis_deg,
+                spectrum_file=cfg.scale_known_spectrum_file,
+                degree=getattr(cfg, "scale_spectrum_degree", 40),
+                lambda_min=cfg.scale_lambda_min,
+                lambda_max=cfg.scale_lambda_max,
+                freeze_spectrum=getattr(cfg, "scale_freeze_spectrum", False),
+                beam_center=cfg.scale_beam_center,
+                r_max=cfg.scale_r_max,
+                d_min=getattr(cfg, "dmin", 1.0),
+            )
+        elif getattr(cfg, "scale_laue_spectral", False):
             self.scale_fn = LaueSpectralScale(
                 degree=getattr(cfg, "scale_spectrum_degree", 40),
                 lambda_min=cfg.scale_lambda_min,

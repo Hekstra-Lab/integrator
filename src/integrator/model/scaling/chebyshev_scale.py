@@ -863,6 +863,77 @@ class LaueSpectralScale(nn.Module):
         return torch.exp(log_s.clamp(-15.0, 15.0))
 
 
+class LaueKnownPhysicsScale(LaueSpectralScale):
+    """Laue scale with the spectrum learned and the polarisation supplied: log s = log G(lambda) + log P.
+
+    The terms are the ones the true scale of a datsimx row carries between observations
+    of one reflection (`scripts/sim_truth/true_scale_decomposition.py --within-reflection`
+    on mos005): the spectrum explains 91% of the variance of log s, polarisation, with a
+    fitted exponent of 1.00, a further 1%, and solid angle, a per-image term and a cubic
+    in detector x, y and d nothing measurable; what is left (0.29 in log s) varies
+    between observations with no smooth pattern.
+
+        P = [1 + cos^2(2 theta) - tau cos(2 phi) sin^2(2 theta)] / 2,   tau = 2 f - 1
+
+    (Kahn 1982), with 2 theta from lambda = 2 d sin(theta) and phi the detector azimuth
+    about the beam centre measured from the electric vector, which lies `e_axis_deg`
+    from the detector's fast axis; f is the fraction polarised along it. P MULTIPLIES
+    the rate. `LaueSpectralScale(polarization=True)` adds log of the correction 1/P
+    instead, the inverse; this class exists so that the term enters with its physical
+    sign. cos(2 phi) is unchanged by phi -> -phi, so the handedness of the detector's
+    slow axis does not matter.
+
+    G(lambda) is the parent's Chebyshev spectrum. With `spectrum_file` (a CSV of
+    `wavelength,intensity`) its coefficients start at the least-squares fit to log of
+    that spectrum over [lambda_min, lambda_max], so the merge begins from a measured
+    beam spectrum rather than a flat one; `freeze_spectrum` then holds it there.
+    """
+
+    def __init__(
+        self,
+        polarisation_fraction: float = 0.999,
+        e_axis_deg: float = 0.0,
+        spectrum_file: str | None = None,
+        **kwargs,
+    ):
+        kwargs.update(lorentz=False, polarization=False, residual=False)
+        freeze = bool(kwargs.pop("freeze_spectrum", False))
+        super().__init__(freeze_spectrum=False, **kwargs)
+        self.register_buffer("tau_known", torch.tensor(2.0 * float(polarisation_fraction) - 1.0))
+        self.register_buffer("e_axis", torch.tensor(float(e_axis_deg) * 3.141592653589793 / 180.0))
+        if spectrum_file is not None:
+            self._fit_spectrum(spectrum_file)
+        if freeze:
+            self.spectrum.c.requires_grad_(False)
+
+    @torch.no_grad()
+    def _fit_spectrum(self, path: str) -> None:
+        import numpy as np
+
+        table = np.genfromtxt(path, delimiter=",", names=True)
+        lam = torch.as_tensor(table["wavelength"], dtype=torch.float32)
+        inten = torch.as_tensor(table["intensity"], dtype=torch.float32)
+        mid, half = float(self.spectrum.lam_mid), float(self.spectrum.lam_scale)
+        lo, hi = mid - half, mid + half
+        keep = (lam >= lo) & (lam <= hi) & (inten > 0)
+        if int(keep.sum()) <= self.spectrum.c.numel():
+            raise ValueError(f"{path}: {int(keep.sum())} positive points in [{lo}, {hi}], too few to fit")
+        phi = self.spectrum.design_matrix(lam[keep])
+        c = torch.linalg.lstsq(phi, torch.log(inten[keep]).unsqueeze(-1)).solution.squeeze(-1)
+        self.spectrum.c.copy_(c)
+
+    def log_polarisation(self, wavelength: Tensor, x: Tensor, y: Tensor, d: Tensor) -> Tensor:
+        two_theta = self._two_theta(wavelength, d)
+        phi = torch.atan2(y - self.beam_cy, x - self.beam_cx) - self.e_axis
+        P = 0.5 * (1.0 + torch.cos(two_theta).pow(2)
+                   - self.tau_known * torch.cos(2.0 * phi) * torch.sin(two_theta).pow(2))
+        return torch.log(P.clamp(min=1e-8))
+
+    def forward(self, wavelength, x, y, d, image_num=None, absorption_sh=None) -> Tensor:
+        log_s = self.spectrum.get_log_G(wavelength) + self.log_polarisation(wavelength, x, y, d)
+        return torch.exp(log_s.clamp(-15.0, 15.0))
+
+
 class PhysicalScale(nn.Module):
     """DIALS-style physical scale: smooth scale(phi) x decay(phi,d) x absorption.
 
