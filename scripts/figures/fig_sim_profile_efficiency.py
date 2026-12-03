@@ -58,6 +58,7 @@ METHODS = {
     "b1": ("B1", "b1_rb"),
     "geom_both": ("geom\\_both (geometric basis)", "geom_both_rb"),
     "comet": ("comet", "comet_rb"),
+    "pose": ("pose", "pose_rb"),
 }
 # Drawn only when present, and then coloured over the methods present: adding
 # them to METHODS would put it over figstyle's eight categorical colours and
@@ -90,8 +91,10 @@ def main() -> None:
     ap.add_argument("--out", default="sim_profile_efficiency_mosaic")
     ap.add_argument("--min-itrue", type=float, default=1.0, help="leftmost I_true bin edge drawn")
     ap.add_argument("--add", type=Path, action="append", default=[],
-                    help="a profile_fit_vs_truth csv whose methods not in a set's first dataset are added to it")
+                    help="a profile_fit_vs_truth csv whose rows of a set's first dataset, for methods not already in it, are added to it")
     ap.add_argument("--methods", default=None, help="draw only these profile_fit methods, comma separated")
+    ap.add_argument("--diff-from", default=None,
+                    help="one row instead: median cos^2 of each method minus that of this method, per I_true bin")
     a = ap.parse_args()
     if a.methods:
         keep = [m.strip() for m in a.methods.split(",")]
@@ -104,7 +107,8 @@ def main() -> None:
         dfs = [load(a.data, ds, a.min_itrue) for ds in rest.split(":")]
         for f in a.add:
             more = load(f.parent, f.stem.replace("profile_fit_vs_truth_", ""), a.min_itrue)
-            more = more.filter(~pl.col("method").is_in(dfs[0]["method"].unique().to_list()))
+            ds0 = rest.split(":")[0]
+            more = more.filter((pl.col("dataset") == ds0) & ~pl.col("method").is_in(dfs[0]["method"].unique().to_list()))
             dfs[0] = pl.concat([dfs[0], more], how="diagonal_relaxed").sort("lo")
         sets.append((label, dfs))
     figstyle.use()
@@ -117,6 +121,9 @@ def main() -> None:
         colour = colours([v[1] for v in METHODS.values()])
     ink = figstyle.roles()["ink"]
     ref = figstyle.reference_style()
+    if a.diff_from:
+        draw_diff(sets, a.diff_from, colour, ink, ref, a.out)
+        return
     fig, axes = plt.subplots(len(ROWS), len(sets), figsize=figstyle.figsize("full", aspect=0.55),
                              layout="constrained", sharex=True, sharey="row", squeeze=False)
     for j, (label, dfs) in enumerate(sets):
@@ -145,6 +152,35 @@ def main() -> None:
     fig.legend(handles, labels, loc="outside upper center", ncol=min(len(labels), 7), fontsize=5, frameon=False)
     OUT.mkdir(parents=True, exist_ok=True)
     for p in figstyle.save(fig, OUT / a.out):
+        print(p)
+    plt.close(fig)
+
+
+def draw_diff(sets, base: str, colour: dict, ink: str, ref: dict, out: str) -> None:
+    """median cos^2(p, p_t) of each method minus that of `base`, matched on the I_true bin, one panel per set."""
+    fig, axes = plt.subplots(1, len(sets), figsize=figstyle.figsize("full", aspect=0.32),
+                             layout="constrained", sharex=True, sharey=True, squeeze=False)
+    for j, (label, dfs) in enumerate(sets):
+        df = dfs[0]
+        b = df.filter(pl.col("method") == base).select("lo", pl.col("c2").alias("b"))
+        ax = axes[0][j]
+        for m, (name, cm) in METHODS.items():
+            if m == base:
+                continue
+            d = df.filter(pl.col("method") == m).join(b, on="lo").sort("lo")
+            if not d.height:
+                continue
+            ax.plot(centre(d["lo"], d["hi"]), (d["c2"] - d["b"]).to_numpy(), color=colour.get(cm.rsplit("_rb", 1)[0], ink),
+                    lw=1.0, marker="o", ms=2, label=name)
+        ax.axhline(0, **ref)
+        ax.set_xscale("log")
+        ax.set_title(label, fontsize=7)
+    base_name = METHODS.get(base, (base,))[0]
+    axes[0][0].set_ylabel(f"median $\\cos^2$ $-$ that of {base_name}", fontsize=6)
+    fig.supxlabel("$I_\\mathrm{true}$ (photons)", fontsize=7)
+    handles, labels = axes[0][0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="outside upper center", ncol=min(len(labels), 7), fontsize=5, frameon=False)
+    for p in figstyle.save(fig, OUT / out):
         print(p)
     plt.close(fig)
 

@@ -57,7 +57,7 @@ if [ ${#want[@]} -eq 0 ]; then
   if [ -n "$TEMPLATE" ]; then
     want=(ccsym pdz2 refine basis basiscmp cost)
   else
-    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050 simpresent simcomet simgeneration simrefine)
+    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050 simpresent simcomet simgeneration simrefine simpose)
   fi
 fi
 has() { printf '%s\n' "${want[@]}" | grep -qx "$1"; }
@@ -345,6 +345,27 @@ if has simpresent; then
 fi
 # streak_kmix_comet_profile on mos025 41x41 beside T0 and laue-dials (same reflections), under sim/comet/ and sim/
 C="$DATA/comet41"
+if has simpose && [ -f "$DATA/pose_mos010/downstream_refine.csv" ]; then
+  # streak_kmix_pose_profile on mos005 and mos010 against T0 (pose_<row>/ from figdata_pose, downstream_pose, scores_*_pose)
+  PO=docs/figures/sim/pose
+  step simpose "${PY[@]}" scripts/figures/fig_pose_profile_schematic.py
+  for spec in "mos005 mos005_pc_m0_default mos005" "mos010 mos010_pc_default mos010_default"; do set -- $spec
+    E="$DATA/pose_$1/profile_truth_examples_$2_pose.npz"
+    step simpose "${PY[@]}" scripts/figures/fig_profile_truth_examples.py --data "$DATA/profile_truth_examples_$2.npz" --extra "$E" \
+      --minimal --minimal-arms "laue_integrate=laue-dials,t0=geometry profile,pose=pose profile" --tag pose
+    step simpose "${PY[@]}" scripts/figures/fig_profile_truth_examples.py --data "$DATA/profile_truth_examples_$2.npz" --extra "$E" \
+      --minimal --minimal-arms "laue_integrate=laue-dials,t0=geometry profile,pose=pose profile" --minimal-diff "t0,pose,pose − geometry" --tag pose_diff
+    step simpose "${PY[@]}" scripts/figures/fig_sim_truth_scatter.py --src "$DATA/sim_truth_joined_$3_pc.csv.gz" --extra-src "$DATA/pose_$1/sim_truth_joined_pose.csv.gz" \
+      --psf-fraction 0 --methods laue_integrate,t0_rb,pose_rb --presentation --out-dir $PO --tag pose
+  done
+  ADD=(--add "$DATA/pose_mos005/profile_fit_vs_truth_mos005_pc_m0_default_pose.csv" --add "$DATA/pose_mos010/profile_fit_vs_truth_mos010_pc_default_pose.csv")
+  step simpose "${PY[@]}" scripts/figures/fig_sim_profile_efficiency.py --set "mosaic 0.05°=mos005_pc_m0_default" --set "mosaic 0.10°=mos010_pc_default" \
+    "${ADD[@]}" --methods laue_integrate,t0,b1,pose --out pose/profile_efficiency_pose
+  step simpose "${PY[@]}" scripts/figures/fig_sim_profile_efficiency.py --set "mosaic 0.05°=mos005_pc_m0_default" --set "mosaic 0.10°=mos010_pc_default" \
+    "${ADD[@]}" --methods t0,b1,pose --diff-from t0 --out pose/profile_efficiency_pose_minus_t0
+  step simpose "${PY[@]}" scripts/figures/fig_sim_mosaic_refinement.py --methods laue_integrate,t0_rb,pose_rb \
+    --add "$DATA/pose_mos005/downstream_refine.csv" --add "$DATA/pose_mos010/downstream_refine.csv" --mosaics 0.05,0.10 --presentation --out-dir $PO --out refinement_pose
+fi
 if has simcomet && [ -f "$C/profile_truth_examples_mos025_pc_m0_default41_comet.npz" ]; then
   T="$DATA/profile_truth_examples_mos025_pc_m0_default41.npz"
   step simcomet "${PY[@]}" scripts/figures/fig_profile_truth_examples.py --data "$T" --extra "$C/profile_truth_examples_mos025_pc_m0_default41_comet.npz" \

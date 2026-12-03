@@ -94,7 +94,7 @@ def ordered(methods) -> list[str]:
 # laue.integrate is the reference and is drawn in figTeX's reference colour;
 # the five model arms take the categorical palette in this order, so every
 # figure of that analysis shows an arm in one colour.
-SIM_ORDER = ("laue_integrate", "svae_rb", "svae_bg_rb", "t0_rb", "p2_rb", "b1_rb", "b1_laplace", "geom_laplace")
+SIM_ORDER = ("laue_integrate", "svae_rb", "svae_bg_rb", "t0_rb", "p2_rb", "b1_rb", "b1_laplace", "geom_laplace", "pose_rb")
 SIM_REFERENCE = "laue_integrate"
 
 
@@ -122,6 +122,9 @@ PRESENTATION = {
     "comet_rb": "comet profile",
     "comet_posterior": "comet profile",
     "comet": "comet profile",
+    "pose_rb": "pose profile",
+    "pose_posterior": "pose profile",
+    "pose": "pose profile",
 }
 PRESENTATION_METHODS = ("laue_integrate", "svae_bg_rb", "t0_rb")
 

@@ -7,7 +7,9 @@ careless seed is a point; the line joins the seed means. A model with one seed
 at a spread is drawn as that one point.
 
 Panels: R-work, R-free, and R-free minus the laue.integrate seed mean at the same
-spread. --presentation names the arms by `arms.PRESENTATION`.
+spread. --presentation names the arms by `arms.PRESENTATION`. --add CSV adds the rows of
+another `downstream_refine.csv` (an arm collected on its own), placed by its `dataset`;
+--mosaics draws only the spreads listed.
 
     uv run --with-editable /Users/luis/master/software/figtex \\
         python scripts/figures/fig_sim_mosaic_refinement.py --presentation
@@ -35,8 +37,12 @@ ROWS = (("sim_downstream_mos005", "mos005_pc_m0_default", 0.05),
         ("sim_downstream_mos050", "mos050_pc_m0_default", 0.50))
 
 
-def load(methods) -> pl.DataFrame:
+def load(methods, add=()) -> pl.DataFrame:
     parts = []
+    by_ds = {ds: mos for _, ds, mos in ROWS}
+    for f in add:
+        t = pl.read_csv(f).filter(pl.col("method").is_in(methods) & pl.col("dataset").is_in(list(by_ds)))
+        parts.append(t.with_columns(mosaic=pl.col("dataset").replace_strict(by_ds, return_dtype=pl.Float64)))
     for d, ds, mos in ROWS:
         f = DATA / d / "downstream_refine.csv"
         if f.is_file():
@@ -54,11 +60,15 @@ def main() -> None:
     ap.add_argument("--presentation", action="store_true", help="arm names from arms.PRESENTATION")
     ap.add_argument("--out", default="sim_mosaic_refinement")
     ap.add_argument("--out-dir", type=Path, default=OUT)
+    ap.add_argument("--add", type=Path, action="append", default=[], help="another downstream_refine.csv")
+    ap.add_argument("--mosaics", default=None, help="comma separated spreads to draw, e.g. 0.05,0.10")
     a = ap.parse_args()
     if a.presentation:
         arms.use_presentation_labels()
     methods = [m.strip() for m in a.methods.split(",") if m.strip()]
-    t = load(methods)
+    t = load(methods, a.add)
+    if a.mosaics:
+        t = t.filter(pl.col("mosaic").round(2).is_in([round(float(m), 2) for m in a.mosaics.split(",")]))
     lau = t.filter(method="laue_integrate").group_by("mosaic").agg(ref=pl.col("r_free").mean())
     t = t.join(lau, on="mosaic", how="left").with_columns(d_free=pl.col("r_free") - pl.col("ref"))
     figstyle.use()

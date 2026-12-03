@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-363 scripts.
+365 scripts.
 
 ## Start here
 
@@ -180,6 +180,7 @@ per job, and it lives in the repo".
 | `figures/fig_intensity_scatter.py` | Predicted intensities, model against model. |
 | `figures/fig_model_cost.py` | What the svae and hierarchical families cost: parameters, and time per epoch. |
 | `figures/fig_pdz2_refinement.py` | R-work and R-free per PDZ2 arm, against `laue.integrate`. |
+| `figures/fig_pose_profile_schematic.py` | What the per-reflection pose of `streak_kmix_pose_profile` does to one profile, drawn by the class itself. |
 | `figures/fig_profile_basis.py` | Every component of the learned profile basis, and how it settled. |
 | `figures/fig_profile_gate_examples.py` | One reflection per row: the counts, the profile drawn for it, the gate. |
 | `figures/fig_profile_shape.py` | Does a profile model follow the spot shape of the reflections beside it? |
@@ -262,6 +263,7 @@ per job, and it lives in the repo".
 | `sim_truth/score_merged_vs_truth.py` | Merged structure factors scored against the simulation's true F(+) and F(-), per resolution shell. |
 | `sim_truth/score_models_vs_truth.py` | Atomic models against the model a simulation was made from: positions and B-factors. |
 | `sim_truth/simulate.sbatch` | Simulate the rows of a grid with datsimx (Laue stills by default, or MODE=rotation): noiseless truth, a noisy copy, a truth table, a manifest. |
+| `sim_truth/true_scale_decomposition.py` | The true per-observation Laue scale of a datsimx row, decomposed into physical terms. |
 | `sim_truth/truth_table.py` | Per-reflection truth from a datsimx `--noNoise --waveImg` run: one row per (shot, hkl). |
 | `sim_truth/window_capture.py` | Fraction of each reflection's true photons inside a square window, per window size. |
 
