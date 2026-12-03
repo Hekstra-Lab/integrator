@@ -939,6 +939,10 @@ class IntegratorCfg:
     # no B steps before this epoch (positions follow atom_start_epoch); for keeping
     # the atoms' B out of co-training while the network's resolution dependence settles
     atom_b_start_epoch: int = 0
+    # latent/marginal: whether the network's posterior for working reflections takes the
+    # atoms' sigma_A prior (True) or keeps the Wilson prior (False, the atoms then learn
+    # from the pixel marginal alone and never feed back into integration)
+    atom_prior_to_network: bool = True
     # `svae_pixel_refinement`, atom_intensity `marginal`: quadrature nodes and the
     # half-width (in posterior/prior sd) of the range they cover
     marginal_nodes: int = 96

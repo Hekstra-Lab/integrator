@@ -141,6 +141,10 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         self.atom_accumulate_batches = int(cfg.atom_accumulate_batches)
         self.atom_start_epoch = int(cfg.atom_start_epoch)
         self.atom_b_start_epoch = int(cfg.atom_b_start_epoch)
+        self.atom_prior_to_network = bool(cfg.atom_prior_to_network)
+        if not self.atom_prior_to_network and cfg.atom_intensity != "marginal":
+            raise ValueError("atom_prior_to_network: false needs atom_intensity: marginal "
+                             "(otherwise the atoms receive no gradient)")
         self.atom_lr_gamma = float(cfg.atom_lr_gamma)
         self.w_geometry = float(cfg.atom_restraint_weight)
         self.b_similarity_esd = 5.0
@@ -249,8 +253,11 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
                                               self.log_sigma.detach().exp())
             k0 = (mean**2 / var.clamp(min=1e-12)).clamp(min=1e-3)
             r0 = (mean / var.clamp(min=1e-12)).clamp(min=1e-12)
-            alpha_w = torch.where(working, k0 + a_data, alpha_h)
-            beta_w = torch.where(working, r0 + b_data, beta_h)
+            if self.atom_prior_to_network:
+                alpha_w = torch.where(working, k0 + a_data, alpha_h)
+                beta_w = torch.where(working, r0 + b_data, beta_h)
+            else:
+                alpha_w, beta_w = alpha_h, beta_h  # the parent's Wilson-prior posterior
         else:
             mu = self.log_k.exp()[self.row_shell[safe]] * fsq_rows
             K = self.direct_concentration
@@ -345,6 +352,8 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         if prior is None:
             return kl
         working, k0, r0 = prior
+        if not self.atom_prior_to_network:
+            return kl
         if self.atom_intensity == "direct":
             return torch.where(working, torch.zeros_like(kl), kl)
         kl_atoms = torch.distributions.kl_divergence(qi_h, Gamma(k0.clamp(min=1e-6), r0.clamp(min=1e-12)))

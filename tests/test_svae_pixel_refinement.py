@@ -229,3 +229,17 @@ def test_b_takes_no_step_before_atom_b_start_epoch(tmp_path):
     m._atom_step(1)
     assert torch.equal(m.model_atoms.b_iso.detach(), b0)
     assert not torch.equal(m.model_atoms.x.detach(), x0)
+
+
+def test_without_prior_to_network_the_posterior_is_the_parents(tmp_path):
+    torch.manual_seed(0)
+    m = construct_integrator(_pix_cfg(tmp_path, "marginal", atom_prior_to_network=False))
+    parent = construct_integrator(_cfg(tmp_path, name="svae_merging"))
+    parent.load_state_dict(m.state_dict(), strict=False)
+    m.eval()
+    parent.eval()
+    counts, shoebox, mask, metadata = _batch_with_hkl(m.model_atoms, m.row_free)
+    with torch.no_grad():
+        a = m(counts, shoebox, mask, metadata)["qi_h"]
+        b = parent(counts, shoebox, mask, metadata)["qi_h"]
+    assert torch.allclose(a.concentration, b.concentration) and torch.allclose(a.rate, b.rate)
