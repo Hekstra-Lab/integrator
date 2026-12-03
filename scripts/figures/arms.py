@@ -67,6 +67,10 @@ LABELS = {
     "svaemerge_mlpphi_pol_d2_rb": r"joint, MLP$(\lambda, \phi)\,P\,d^2$",
     "svaemerge_mlpxy_pol_d2_rb": r"joint, MLP$(\lambda, x, y)\,P\,d^2$",
     "svaemerge_mlp_rb": r"joint, MLP$(\lambda, x, y, d)$",
+    "svaemerge_pol_d2_t64_rb": r"joint, $G(\lambda)\,P\,d^2$, Student-$t$ $\nu{=}64$",
+    "svaemerge_pol_d2_t4_rb": r"joint, $G(\lambda)\,P\,d^2$, Student-$t$ $\nu{=}4$",
+    "svaemerge_mlp_t64_rb": r"joint, MLP$(\lambda, x, y, d)$, Student-$t$ $\nu{=}64$",
+    "svaemerge_mlp_t4_rb": r"joint, MLP$(\lambda, x, y, d)$, Student-$t$ $\nu{=}4$",
 }
 
 # The axis ratio of the profiles each model fits to its OWN bright

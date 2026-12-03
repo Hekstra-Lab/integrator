@@ -452,6 +452,16 @@ if has simsvaemerge && [ -f "$DATA/sim_svaemerge/scale_errors.csv" ]; then
   step simsvaemerge "${PY[@]}" scripts/figures/fig_careless_stats.py --data "$DATA/sim_svaemerge/careless_stats.csv" \
     --seed 1 --tool cchalf,ccanom --correlation pearson --method "$(IFS=,; echo "${SVM[*]}")" \
     --out-dir docs/figures/sim/svaemerge --prefix sim_svaemerge
+  # the rb merge as Gaussian GLS against Student-t, beside careless (Student-t, nu = 64)
+  SVT=(laue_integrate b1_rb svaemerge_pol_d2_rb svaemerge_pol_d2_t64_rb svaemerge_pol_d2_t4_rb
+       svaemerge_mlp_rb svaemerge_mlp_t4_rb)
+  if grep -q svaemerge_pol_d2_t4_rb "$DATA/sim_svaemerge/careless_stats.csv"; then
+    step simsvaemerge "${PY[@]}" scripts/figures/fig_careless_stats.py --data "$DATA/sim_svaemerge/careless_stats.csv" \
+      --seed 1 --tool cchalf,ccanom --method "$(IFS=,; echo "${SVT[*]}")" \
+      --out-dir docs/figures/sim/svaemerge --prefix sim_svaemerge_studentt
+    step simsvaemerge "${PY[@]}" scripts/figures/fig_sim_merged_vs_truth.py --src "$DATA/sim_svaemerge" \
+      --tag _svaemerge_studentt --methods "$(IFS=,; echo "${SVT[*]}")" --hist-method svaemerge_pol_d2_t4_rb
+  fi
 fi
 
 if [ -n "$TEMPLATE" ]; then
