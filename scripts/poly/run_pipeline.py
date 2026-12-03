@@ -147,6 +147,12 @@ def parse_args():
              "run on <epoch>/merged_score/merged_0.mtz. Off by default.",
     )
     p.add_argument(
+        "--merged-export", choices=("posterior", "rb"), default="posterior",
+        help="with --merged-model: score the model's conjugate posterior (merged.mtz, the "
+             "default) or the merged rb export (merged_rb.mtz, pred.py --write-merged-rb-mtz), "
+             "each in its own merged_score[_rb] directory.",
+    )
+    p.add_argument(
         "--phenix-eff1", type=Path, default=None,
         help="pass-1 eff in place of phenix.eff1, e.g. the I-column variant "
              "(reference_data/*_fixedfree_I.eff) for refining a merged MTZ on its "
@@ -873,12 +879,13 @@ def run_merged_model(cfg, run_dir: Path, steps, args) -> None:
         print(f"merged   : skipping {skipped}; the model merged its own data")
     for ckpt in ckpts:
         e = epoch_of(ckpt)
-        mtz = pred_dir / f"epoch_{e:04d}" / "merged.mtz"
+        rb = getattr(args, "merged_export", "posterior") == "rb"
+        mtz = pred_dir / f"epoch_{e:04d}" / ("merged_rb.mtz" if rb else "merged.mtz")
         if "predict" in steps:
             cmd = (f"python -m integrator.cli.pred -v --run-dir {run_dir} --ckpt {ckpt} "
-                   f"--write-merged-mtz merged.mtz")
+                   f"--write-merged-mtz merged.mtz" + (" --write-merged-rb-mtz merged_rb.mtz" if rb else ""))
             run(in_env(cmd, pcfg.get("env")), dry=args.dry_run)
-        work = mtz.parent / "merged_score"
+        work = mtz.parent / ("merged_score_rb" if rb else "merged_score")
         merged = work / "merged_0.mtz"
         if not args.dry_run:
             if not mtz.exists():
