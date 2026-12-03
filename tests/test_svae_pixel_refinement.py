@@ -112,3 +112,13 @@ def test_a_training_step_moves_the_atoms_through_the_accumulator(tmp_path, link)
             del cls.trainer
         else:
             cls.trainer = saved
+
+
+def test_an_atom_step_keeps_the_mean_b(tmp_path):
+    m = construct_integrator(_pix_cfg(tmp_path, "latent"))
+    b0 = float(m.model_atoms.b_iso.mean())
+    for p in m.model_atoms.refinable()["b"]:
+        p._acc = torch.randn_like(p) * 100.0
+    m._acc_batches = 1
+    m._atom_step(1)
+    assert float(m.model_atoms.b_iso.mean()) == pytest.approx(b0, abs=1e-3)

@@ -344,7 +344,6 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
             e = sum(self.restraints.energy(self.model_atoms.x).values()) * self.w_geometry
             b = self.model_atoms.b_iso
             e = e + self.w_geometry * self.restraints.b_similarity(b, self.b_similarity_esd)
-            e = e + 0.5 * (b.mean() - self._b0_mean) ** 2
             e.backward()
         for p in params:
             acc = getattr(p, "_acc", None)
@@ -353,6 +352,15 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
             p._acc = None
         self._atom_opt.step()
         self._atom_opt.zero_grad(set_to_none=True)
+        # The mean atomic B is a gauge direction: D_s (latent) or k_s (direct) per shell
+        # absorbs a uniform shift, and a tether is negligible against a data gradient
+        # rescaled to the training set (+0.2 A^2 per epoch on mos005). Project it back
+        # exactly: shift every B by the same amount so the mean is the start's.
+        with torch.no_grad():
+            m = self.model_atoms
+            b = m.b_iso
+            target = (b - b.mean() + self._b0_mean).clamp_min(0.5)
+            m.raw_b.copy_(target + torch.log(-torch.expm1(-target)))
         self._acc_batches = 0
         self._acc_obs = 0
 
@@ -365,7 +373,7 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         row = {"epoch": int(self.current_epoch), "mean_b": float(m.b_iso.mean()),
                "rmsd_from_start": float((m.x.detach() - self.x_start).pow(2).sum(1).mean().sqrt())}
         if self.atom_intensity == "latent":
-            row["sigma_a_lowres"] = float(self.log_d2.exp()[0].sqrt())
+            row["d_lowres"] = float(self.log_d2.exp()[0].sqrt())  # D of the lowest shell, |F_c| -> sqrt(I) units
         if m.refine_solvent:
             row["k_sol"] = float(torch.nn.functional.softplus(m.asf.raw_k_sol))
         rz = self.restraints.rmsz(m.x.detach())
