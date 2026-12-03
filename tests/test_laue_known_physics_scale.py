@@ -87,6 +87,20 @@ def test_the_spectrum_starts_at_the_file(tmp_path):
     assert not s.spectrum.c.requires_grad
 
 
+def test_outside_the_measured_spectrum_g_is_the_edge_value(tmp_path):
+    """mos005's file stops at 1.020 A while observations reach 1.0126 A."""
+    lam = np.linspace(1.02, 1.18, 161)
+    inten = np.exp(-((lam - 1.1) / 0.04) ** 2) + 0.02
+    f = tmp_path / "spec.csv"
+    np.savetxt(f, np.column_stack([lam, inten]), delimiter=",", header="wavelength,intensity", comments="")
+    s = LaueKnownPhysicsScale(spectrum_file=str(f), lambda_min=1.01, lambda_max=1.19, degree=40,
+                              beam_center=list(BEAM))
+    with torch.no_grad():
+        g = s.log_G(torch.tensor([1.005, 1.0126, 1.02, 1.18, 1.1881, 1.195]))
+    assert torch.allclose(g[:2], g[2].expand(2)) and torch.allclose(g[4:], g[3].expand(2))
+    assert torch.all(g.abs() < 6)
+
+
 def test_nothing_else_is_free():
     s = LaueKnownPhysicsScale(lambda_min=1.01, lambda_max=1.19, degree=10, beam_center=list(BEAM))
     assert [n for n, p in s.named_parameters() if p.requires_grad] == ["spectrum.c"]

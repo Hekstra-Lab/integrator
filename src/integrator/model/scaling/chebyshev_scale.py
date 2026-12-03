@@ -884,9 +884,9 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
     slow axis does not matter.
 
     G(lambda) is the parent's Chebyshev spectrum. With `spectrum_file` (a CSV of
-    `wavelength,intensity`) its coefficients start at the least-squares fit to log of
-    that spectrum over [lambda_min, lambda_max], so the merge begins from a measured
-    beam spectrum rather than a flat one; `freeze_spectrum` then holds it there.
+    `wavelength,intensity`) the series is rebuilt on the file's wavelength range, starts
+    at the least-squares fit to log of that spectrum, and is evaluated at lambda clamped
+    to that range (see `_fit_spectrum`); `freeze_spectrum` then holds it there.
     """
 
     def __init__(
@@ -901,26 +901,46 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
         super().__init__(freeze_spectrum=False, **kwargs)
         self.register_buffer("tau_known", torch.tensor(2.0 * float(polarisation_fraction) - 1.0))
         self.register_buffer("e_axis", torch.tensor(float(e_axis_deg) * 3.141592653589793 / 180.0))
+        # the wavelengths G is evaluated at; no clamp unless a spectrum file sets one
+        self.register_buffer("lam_lo", torch.tensor(float("-inf")))
+        self.register_buffer("lam_hi", torch.tensor(float("inf")))
         if spectrum_file is not None:
-            self._fit_spectrum(spectrum_file)
+            self._fit_spectrum(spectrum_file, degree=int(kwargs.get("degree", 40)))
         if freeze:
             self.spectrum.c.requires_grad_(False)
 
     @torch.no_grad()
-    def _fit_spectrum(self, path: str) -> None:
+    def _fit_spectrum(self, path: str, degree: int) -> None:
+        """Start G at a measured spectrum, known only over the range it was measured.
+
+        The Chebyshev is rebuilt on the file's own wavelength range and fitted there,
+        and G is evaluated at lambda clamped to that range, so an observation outside
+        it takes the edge value. Fitted on a wider domain instead, a degree-40 series
+        is unconstrained in the gap and oscillates; on mos005 (file 1.020-1.180 A,
+        domain 1.01-1.19 A, 2,945 observations in the gap) training then drove log G
+        there to +170..+240, against -0.9 at the start, and R-free to 0.28.
+        """
         import numpy as np
+
+        from integrator.model.loss.learned_spectrum import ChebyshevSpectrum
 
         table = np.genfromtxt(path, delimiter=",", names=True)
         lam = torch.as_tensor(table["wavelength"], dtype=torch.float32)
         inten = torch.as_tensor(table["intensity"], dtype=torch.float32)
-        mid, half = float(self.spectrum.lam_mid), float(self.spectrum.lam_scale)
-        lo, hi = mid - half, mid + half
-        keep = (lam >= lo) & (lam <= hi) & (inten > 0)
-        if int(keep.sum()) <= self.spectrum.c.numel():
-            raise ValueError(f"{path}: {int(keep.sum())} positive points in [{lo}, {hi}], too few to fit")
-        phi = self.spectrum.design_matrix(lam[keep])
-        c = torch.linalg.lstsq(phi, torch.log(inten[keep]).unsqueeze(-1)).solution.squeeze(-1)
+        keep = inten > 0
+        lam, inten = lam[keep], inten[keep]
+        if lam.numel() <= degree + 1:
+            raise ValueError(f"{path}: {lam.numel()} positive points, too few for degree {degree}")
+        lo, hi = float(lam.min()), float(lam.max())
+        self.spectrum = ChebyshevSpectrum(degree=degree, lambda_min=lo, lambda_max=hi)
+        phi = self.spectrum.design_matrix(lam)
+        c = torch.linalg.lstsq(phi, torch.log(inten).unsqueeze(-1)).solution.squeeze(-1)
         self.spectrum.c.copy_(c)
+        self.lam_lo.fill_(lo)
+        self.lam_hi.fill_(hi)
+
+    def log_G(self, wavelength: Tensor) -> Tensor:
+        return self.spectrum.get_log_G(torch.maximum(torch.minimum(wavelength, self.lam_hi), self.lam_lo))
 
     def log_polarisation(self, wavelength: Tensor, x: Tensor, y: Tensor, d: Tensor) -> Tensor:
         two_theta = self._two_theta(wavelength, d)
@@ -930,7 +950,7 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
         return torch.log(P.clamp(min=1e-8))
 
     def forward(self, wavelength, x, y, d, image_num=None, absorption_sh=None) -> Tensor:
-        log_s = self.spectrum.get_log_G(wavelength) + self.log_polarisation(wavelength, x, y, d)
+        log_s = self.log_G(wavelength) + self.log_polarisation(wavelength, x, y, d)
         return torch.exp(log_s.clamp(-15.0, 15.0))
 
 

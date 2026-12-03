@@ -226,6 +226,8 @@ def main() -> None:
             spec.c.copy_(c)
             log_g = spec.get_log_G(torch.as_tensor(t["lam_mean"].to_numpy().copy(), dtype=torch.float32)).numpy()
         if a.model_polarisation is not None:
+            # the whole saved scale -- spectrum range, clamp, polarisation buffers --
+            # so a spectrum rebuilt on a file's range is evaluated as it trained
             from integrator.model.scaling.chebyshev_scale import (
                 LaueKnownPhysicsScale,
             )
@@ -233,9 +235,12 @@ def main() -> None:
             f, ax, bx, by = a.model_polarisation
             k = LaueKnownPhysicsScale(polarisation_fraction=f, e_axis_deg=ax, beam_center=[bx, by],
                                       lambda_min=lo, lambda_max=hi, degree=len(c) - 1)
+            k.load_state_dict({key[len("scale_fn."):]: v for key, v in sd.items()
+                               if key.startswith("scale_fn.")}, strict=False)
             v = lambda col: torch.as_tensor(t[col].to_numpy().copy(), dtype=torch.float32)  # noqa: E731
             with torch.no_grad():
-                log_g = log_g + k.log_polarisation(v("lam_mean"), v("x_cen"), v("y_cen"), v("d")).numpy()
+                log_g = (k.log_G(v("lam_mean"))
+                         + k.log_polarisation(v("lam_mean"), v("x_cen"), v("y_cen"), v("d"))).numpy()
         if demean is not None:
             log_g = demean(log_g)
         dev = (log_g - log_g.mean()) - (y - y.mean())
