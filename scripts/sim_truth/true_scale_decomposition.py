@@ -239,7 +239,8 @@ def covariate_rows(j: pl.DataFrame, dataset: str, capture: Path | None) -> list[
     """Which per-observation covariate the rb fit error e_J = log J - log I_true follows.
 
     Covariates: mixed_0p25 from the truth table and, with `capture` (window_capture.py
-    --shoebox-metadata, joined on refl_id), log capture_box and foreign_box. For each, at
+    --shoebox-metadata, joined on refl_id), log capture_box and foreign_box, and with a
+    `--masks` file also foreign_valid_listed and foreign_valid_unlisted. For each, at
     lower cuts of I_true, the correlation with e_J within reflections (means removed)
     and between reflections (per-reflection means, 1/d^2 trend removed), and the rms of
     the between-reflection e_J before and after regressing out all covariates jointly.
@@ -247,10 +248,13 @@ def covariate_rows(j: pl.DataFrame, dataset: str, capture: Path | None) -> list[
     jj = j.filter(pl.col("J") > 0)
     covs = ["mixed_0p25"]
     if capture is not None:
-        c = pl.read_csv(capture).select(pl.col("refl_id").cast(pl.Int64), "capture_box", "foreign_box")
+        c = pl.read_csv(capture)
+        # window_capture.py --masks adds the foreign photons on the valid pixels, split by owner
+        masked = [k for k in ("foreign_valid_listed", "foreign_valid_unlisted") if k in c.columns]
+        c = c.select(pl.col("refl_id").cast(pl.Int64), "capture_box", "foreign_box", *masked)
         jj = jj.with_columns(refl_id=pl.col("refl_ids").round().cast(pl.Int64)).join(c, on="refl_id", how="inner")
         jj = jj.filter(pl.col("capture_box") > 0).with_columns(log_capture=pl.col("capture_box").log())
-        covs += ["log_capture", "foreign_box"]
+        covs += ["log_capture", "foreign_box", *masked]
         print(f"capture: {len(jj):,} observations joined")
     jj = jj.with_columns(e_j=pl.col("J").log() - pl.col("i_true").log())
     rows = []
