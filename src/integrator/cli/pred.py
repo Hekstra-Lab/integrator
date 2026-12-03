@@ -91,6 +91,22 @@ def parse_args():
         "the counts and free of the Wilson prior; F by French-Wilson. Off by default.",
     )
     parser.add_argument(
+        "--refine-atoms",
+        type=str,
+        default=None,
+        help="Refine an atomic model against the merged rb estimate of each checkpoint "
+        "and write it under this directory name in the epoch's prediction dir "
+        "(refined.pdb, atom_refinement.csv). Needs an integrator with refine_atoms_now "
+        "(svae_merging_refinement); --refine-config supplies its config when the run "
+        "trained the parent class, whose checkpoint it loads (training is identical).",
+    )
+    parser.add_argument(
+        "--refine-config",
+        type=str,
+        default=None,
+        help="With --refine-atoms: the svae_merging_refinement config to build the model from.",
+    )
+    parser.add_argument(
         "--no-finalize-merge",
         action="store_true",
         help="For merging models, skip the post-training full-dataset merge "
@@ -176,6 +192,42 @@ def _write_merged_rb(integrator, data_loader, metadata_path, crystal_yaml, out_p
         for k, e in enumerate(res.eta):
             w.writerow([k, res.shell_edges[k], res.shell_edges[k + 1], e])
     logger.info("merged rb: wrote %s; eta per shell %s", out_path, np.round(res.eta, 3).tolist())
+
+
+def _refine_atoms(args, config, ckpt, data_loader, out_dir):
+    """`--refine-atoms`: the epoch-end atom step of svae_merging_refinement on one checkpoint."""
+    import csv
+    from pathlib import Path
+
+    import torch
+
+    from integrator.model.scaling.atom_refinement import write_pdb
+    from integrator.utils import construct_integrator, load_config
+
+    out_dir = Path(out_dir)
+    if (out_dir / "refined.pdb").exists():
+        logger.info("refine atoms: %s exists, skipping", out_dir / "refined.pdb")
+        return
+    rcfg = load_config(args.refine_config) if args.refine_config else config
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ckpt_ = torch.load(ckpt.as_posix(), map_location=device)
+    _match_profile_basis_dim(rcfg, ckpt_["state_dict"])
+    model = construct_integrator(rcfg, skip_warmstart=True)
+    if not hasattr(model, "refine_atoms_now"):
+        raise ValueError(f"--refine-atoms needs svae_merging_refinement, got {rcfg['integrator']['name']}")
+    _load_checkpoint_tolerant(model, ckpt_["state_dict"])
+    model.to(device)
+    loader = data_loader.predict_dataloader(grouped=True)
+    hist = model.refine_atoms_now(loader, Path(config["data_loader"]["args"]["data_dir"]))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    a = model.atoms
+    write_pdb(rcfg["integrator"]["args"]["pdb_path"], a.atom_pos_mu.detach().cpu().numpy(),
+              a.atom_b_iso.detach().cpu().numpy(), out_dir / "refined.pdb")
+    with open(out_dir / "atom_refinement.csv", "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(hist[-1]))
+        w.writeheader()
+        w.writerows(hist)
+    logger.info("refine atoms: wrote %s; last cycle %s", out_dir, hist[-1])
 
 
 def main():
@@ -455,6 +507,9 @@ def main():
                     "Merged .mtz for epoch %d already exists — skipping",
                     epoch,
                 )
+
+        if args.refine_atoms:
+            _refine_atoms(args, config, ckpt, data_loader, ckpt_dir / args.refine_atoms)
 
     logger.info("Prediction complete!")
 

@@ -90,7 +90,7 @@ def run_own(a, mtz: Path, truth: dict, out: Path) -> list[dict]:
     import torch
 
     from integrator.model.scaling.atom_refinement import (
-        GeometryRestraints, MergedAmplitudes, RefineConfig, build_monomer_library, refine_atoms)
+        GeometryRestraints, MergedAmplitudes, RefineConfig, build_monomer_library, refine_atoms, write_pdb)
     from integrator.model.scaling.atomic_structure_factors import AtomicStructureFactors
 
     m = rs.read_mtz(str(mtz))
@@ -117,24 +117,6 @@ def run_own(a, mtz: Path, truth: dict, out: Path) -> list[dict]:
                      **score(atoms(pdb), truth)})
         print(json.dumps(rows[-1]), flush=True)
     return rows
-
-
-def write_pdb(template: str, xyz, b, out: Path) -> None:
-    """The template with its non-hydrogen atoms' positions and B replaced, in file order."""
-    import gemmi
-
-    st = gemmi.read_structure(template)
-    k = 0
-    for ch in st[0]:
-        for res in ch:
-            for at in res:
-                if at.element.name in ("H", "D"):
-                    continue
-                at.pos = gemmi.Position(*map(float, xyz[k]))
-                at.b_iso = float(b[k])
-                at.aniso = gemmi.SMat33f(0, 0, 0, 0, 0, 0)
-                k += 1
-    st.write_pdb(str(out))
 
 
 def main() -> None:

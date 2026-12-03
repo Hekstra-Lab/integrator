@@ -903,6 +903,10 @@ class IntegratorCfg:
     atom_refine_macro_cycles: int = 5
     atom_restraint_weight: float = 1.0
     chem_data: str | None = None
+    # resolution limit of the atoms' reflection list (None: dmin). The pinned R-free
+    # flags of the DHFR sim end at 1.70 A, and reflections beyond the atoms' list
+    # are left out of their target.
+    atom_dmin: float | None = None
 
     def __post_init__(self):
         if self.data_dim not in ("2d", "3d"):

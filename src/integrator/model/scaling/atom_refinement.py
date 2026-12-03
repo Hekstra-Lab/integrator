@@ -337,3 +337,21 @@ def refine_atoms(atoms: AtomicStructureFactors, data: MergedAmplitudes, restrain
         history.append(row)
         log(row)
     return history
+
+
+def write_pdb(template: str | Path, xyz, b_iso, out: str | Path) -> None:
+    """`template` with its non-hydrogen atoms' positions and isotropic B replaced, in file order."""
+    import gemmi
+
+    st = gemmi.read_structure(str(template))
+    k = 0
+    for ch in st[0]:
+        for res in ch:
+            for at in res:
+                if at.element.name in ("H", "D"):
+                    continue
+                at.pos = gemmi.Position(*map(float, xyz[k]))
+                at.b_iso = float(b_iso[k])
+                at.aniso = gemmi.SMat33f(0, 0, 0, 0, 0, 0)
+                k += 1
+    st.write_pdb(str(out))

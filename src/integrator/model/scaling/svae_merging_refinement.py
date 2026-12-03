@@ -53,7 +53,7 @@ class SVAEMergingRefinementIntegrator(SVAEMergingIntegrator):
         if cfg.chem_data is None:
             raise ValueError("svae_merging_refinement requires chem_data (a phenix chem_data directory).")
         self.atoms = AtomicStructureFactors(
-            pdb_path=cfg.pdb_path, dmin=cfg.dmin, wavelength=cfg.wavelength, anomalous=False,
+            pdb_path=cfg.pdb_path, dmin=cfg.atom_dmin if cfg.atom_dmin is not None else cfg.dmin, wavelength=cfg.wavelength, anomalous=False,
             bulk_solvent=cfg.bulk_solvent, k_sol_init=cfg.k_sol_init, B_sol_init=cfg.B_sol_init,
             anisou=cfg.atom_anisou, solvent_units=cfg.solvent_units, solvent_falloff=cfg.solvent_falloff,
         )
