@@ -6,7 +6,8 @@ row set per arm. All quantities are rms of natural logs over the observations in
 shoeboxes, with the truth's per-observation intensity I_true and scale
 s_true = I_true / |F_true|^2:
 
-- (a) the true log s with each reflection's mean removed, after the parametric
+- (a) the true log s with each reflection's mean removed (from the rows of method
+  "truth" when the table has them), after the parametric
   physical terms and after free step functions of binned lambda, (lambda, d) and
   (lambda, x, y, d) with P (held-out half of the reflections), beside each trained
   scale's error e_s = log s_model - log s_true (markers, I_true >= 1);
@@ -67,6 +68,10 @@ def main() -> None:
 
     t = pl.read_csv(a.src / "scale_errors.csv", infer_schema_length=None)
     dataset = t["dataset"][0]
+    # rows of method "truth" (tidy_svaemerge.py, from a --flexible run on the same
+    # observations) carry the truth-only stages; otherwise the first arm's file does
+    truth = t.filter(method="truth")
+    t = t.filter(pl.col("method") != "truth")
     present = set(t["method"].to_list())
     methods = [m for m in ORDER if m in present] + sorted(present - set(ORDER))
     col = colours(methods)
@@ -75,7 +80,7 @@ def main() -> None:
     ax = ax.ravel()
 
     # (a) truth decomposition and the trained scales
-    first = t.filter(method=methods[0])
+    first = truth if truth.height else t.filter(method=methods[0])
     ys, names = [], []
     for i, (stage, name) in enumerate(STAGES):
         r = first.filter(stage=stage)
@@ -126,7 +131,8 @@ def main() -> None:
     for x in (ax[1], ax[3]):
         x.set_xlabel(r"$I_\mathrm{true} \geq$ (photons)")
     ax[2].set_xlabel(r"mean $I_\mathrm{true} \geq$ (photons)")
-    ax[1].legend(fontsize="x-small", frameon=False)
+    h, lab = ax[1].get_legend_handles_labels()
+    fig.legend(h, lab, loc="outside lower center", ncols=4, frameon=False, fontsize="x-small")
     for p in figstyle.save(fig, OUT / f"sim_scale_errors_{dataset}{a.tag}"):
         print(p)
 

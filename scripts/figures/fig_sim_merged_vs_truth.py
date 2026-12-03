@@ -48,6 +48,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--src", type=Path, required=True)
     ap.add_argument("--tag", default="")
+    ap.add_argument("--methods", default=None,
+                    help="comma-separated methods to draw, in this order (default: all in the file)")
+    ap.add_argument("--hist-method", default=None,
+                    help="method whose merged_joined parquet the last panel histograms (default: the first)")
     a = ap.parse_args()
     figstyle.use()
     roles = figstyle.roles()
@@ -56,6 +60,11 @@ def main() -> None:
     m = pl.read_csv(a.src / "scores_merged.csv", infer_schema_length=None)
     dataset = m["dataset"][0]
     methods = list(dict.fromkeys(m["method"].to_list()))
+    if a.methods:
+        want = a.methods.split(",")
+        methods = [x for x in want if x in methods]
+        m = m.filter(pl.col("method").is_in(methods))
+    hist_method = a.hist_method or methods[0]
     from arms import colours, label as arm_label
 
     col = colours(methods)
@@ -81,7 +90,7 @@ def main() -> None:
                             "cc$(\\Delta F, \\Delta F_\\mathrm{true})$", "completeness"]):
         ax[i].set_ylabel(yl)
         ax[i].set_xlabel("$1/d^2$ (\\AA$^{-2}$)")
-    jp = a.src / f"merged_joined_{methods[0]}.parquet"
+    jp = a.src / f"merged_joined_{hist_method}.parquet"
     if jp.exists():
         j = pl.read_parquet(jp).filter((pl.col("F_kB") > 0) & (pl.col("F_true") > 0))
         x, y = np.log10(j["F_true"].to_numpy()), np.log10(j["F_kB"].to_numpy())
@@ -89,14 +98,18 @@ def main() -> None:
         ax[5].hist2d(x, y, bins=120, range=[[lo, hi], [lo, hi]], cmap=figstyle.cmap(), cmin=1)
         ax[5].plot([lo, hi], [lo, hi], **ref)
         ax[5].set_xlabel("$\\log_{10} F_\\mathrm{true}$")
-        ax[5].set_ylabel(f"$\\log_{{10}} F'$, {LABEL.get(methods[0], methods[0])}")
+        ax[5].set_ylabel(f"$\\log_{{10}} F'$, {LABEL.get(hist_method, arm_label(hist_method))}")
     else:
         # no per-reflection table: the spare cell holds the legend, off the data
         ax[5].axis("off")
         h, lab = ax[0].get_legend_handles_labels()
         ax[5].legend(h, lab, loc="center", frameon=False, fontsize="small",
                      title="solid: after $k$, $B$; dashed: raw\n(cc$(\Delta F)$: dotted, crossed)")
-    if jp.exists():
+    if jp.exists() and len(methods) > 4:
+        # many methods: one legend below the panels, off the data
+        h, lab = ax[0].get_legend_handles_labels()
+        fig.legend(h, lab, loc="outside lower center", ncols=3, frameon=False, fontsize="x-small")
+    elif jp.exists():
         ax[0].legend(fontsize="x-small", frameon=False)
     for p in figstyle.save(fig, OUT / f"sim_merged_vs_truth_{dataset}{a.tag}"):
         print(p)

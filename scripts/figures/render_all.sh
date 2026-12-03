@@ -447,7 +447,8 @@ if has simsvaemerge && [ -f "$DATA/sim_svaemerge/scale_errors.csv" ]; then
   SVM=(laue_integrate geom_both_rb b1_rb svaemerge_pol_rb svaemerge_pol_d2_rb svaemerge_mlp_rb
        svaemerge_mlpphi_pol_d2_rb svaemerge_mlpxy_pol_d2_rb)
   step simsvaemerge "${PY[@]}" scripts/figures/fig_sim_scale_errors.py --src "$DATA/sim_svaemerge"
-  step simsvaemerge "${PY[@]}" scripts/figures/fig_sim_merged_vs_truth.py --src "$DATA/sim_svaemerge" --tag _svaemerge
+  step simsvaemerge "${PY[@]}" scripts/figures/fig_sim_merged_vs_truth.py --src "$DATA/sim_svaemerge" --tag _svaemerge \
+    --methods "$(IFS=,; echo "${SVM[*]}")" --hist-method svaemerge_pol_d2_rb
   step simsvaemerge "${PY[@]}" scripts/figures/fig_careless_stats.py --data "$DATA/sim_svaemerge/careless_stats.csv" \
     --seed 1 --tool cchalf,ccanom --correlation pearson --method "$(IFS=,; echo "${SVM[*]}")" \
     --out-dir docs/figures/sim/svaemerge --prefix sim_svaemerge

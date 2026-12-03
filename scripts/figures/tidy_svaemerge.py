@@ -6,6 +6,8 @@ arm <arm> (method `svaemerge_<arm>_rb`):
     true_scale_rbobs_<arm>.csv   true_scale_decomposition.py --restrict-to-rb-obs --rb-obs --capture
     scores_merged_<arm>.csv      score_merged_vs_truth.py on merged_rb.mtz, --dmin 1.78
     rb_careless_stats_<arm>.csv  rb_half_dataset_stats.py, --dmin 1.78
+    true_scale_flex.csv          optional: true_scale_decomposition.py --flexible on the same
+                                 observations, written as method "truth"
     merged_joined_svaemerge_<arm>_rb.parquet
 
 and, from --downstream (collect_downstream.py's directory for the same row), careless's
@@ -50,6 +52,9 @@ def main() -> None:
         arm = arm_of(f, "true_scale_rbobs_")
         frames.append(pl.read_csv(f, infer_schema_length=None).with_columns(
             method=pl.lit(f"svaemerge_{arm}_rb")))
+    flex = a.src / "true_scale_flex.csv"
+    if flex.exists():  # truth-only stages, with --flexible, on the same observations
+        frames.append(pl.read_csv(flex, infer_schema_length=None).with_columns(method=pl.lit("truth")))
     scale = pl.concat(frames, how="diagonal_relaxed")
     scale.select("method", "dataset", pl.exclude("method", "dataset")).write_csv(a.out / "scale_errors.csv")
 
