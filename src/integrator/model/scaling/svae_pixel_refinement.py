@@ -374,11 +374,26 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         for k, v in row.items():
             if k != "epoch":
                 self.log(f"atoms/{k}", float(v), on_epoch=True)
-        log_dir = getattr(self.trainer, "log_dir", None)
-        if log_dir:
-            out = Path(log_dir) / "atoms"
+        out = self._atoms_dir()
+        if out is not None:
             out.mkdir(parents=True, exist_ok=True)
             self.write_model(out / f"epoch_{self.current_epoch:04d}.pdb")
+            import csv
+
+            with open(out / "atom_trajectory.csv", "w", newline="") as fh:
+                keys = sorted({k for r in self.atom_history for k in r}, key=lambda k: (k != "epoch", k))
+                w = csv.DictWriter(fh, fieldnames=keys)
+                w.writeheader()
+                w.writerows(self.atom_history)
+
+    def _atoms_dir(self) -> Path | None:
+        """`atoms/` beside the run's checkpoints (train.py's `files/`), else the trainer's log_dir."""
+        cb = getattr(self.trainer, "checkpoint_callback", None)
+        dirpath = getattr(cb, "dirpath", None)
+        if dirpath:
+            return Path(dirpath).parent / "atoms"
+        log_dir = getattr(self.trainer, "log_dir", None)
+        return Path(log_dir) / "atoms" if log_dir else None
 
     def write_model(self, path) -> None:
         m = self.model_atoms
