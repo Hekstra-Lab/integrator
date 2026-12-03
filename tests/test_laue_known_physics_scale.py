@@ -107,6 +107,29 @@ def test_nothing_else_is_free():
     assert s.residual is None
 
 
+def test_lorentz_d2_multiplies_by_d_squared():
+    kw = dict(lambda_min=1.01, lambda_max=1.19, degree=6, beam_center=list(BEAM))
+    a, b = LaueKnownPhysicsScale(**kw), LaueKnownPhysicsScale(lorentz_d2=True, **kw)
+    lam, x, y = torch.tensor([1.1, 1.1]), torch.tensor([100.0, 100.0]), torch.tensor([200.0, 200.0])
+    d = torch.tensor([2.0, 4.0])
+    ratio = b(lam, x, y, d) / a(lam, x, y, d)
+    assert torch.allclose(ratio, d**2)
+
+
+def test_the_spectrum_mlp_depends_on_lambda_alone_and_starts_flat():
+    s = LaueKnownPhysicsScale(spectrum_mlp=True, lambda_min=1.01, lambda_max=1.19, degree=6,
+                              beam_center=list(BEAM), polarisation_fraction=0.5)
+    lam = torch.linspace(1.02, 1.18, 7)
+    assert torch.allclose(s.log_G(lam), torch.zeros(7))
+    free = [n for n, p in s.named_parameters() if p.requires_grad]
+    assert free and all(n.startswith("spectrum_net.") for n in free)
+    with torch.no_grad():
+        for p in s.spectrum_net.parameters():
+            p.add_(0.1)
+    g1 = s.log_G(torch.tensor([1.1]))
+    assert float(g1.abs()) > 0  # it learns, and only lambda goes in
+
+
 def test_the_keys_default_off():
     from dataclasses import fields
 
@@ -115,6 +138,8 @@ def test_the_keys_default_off():
     f = {x.name: x for x in fields(IntegratorCfg)}
     assert f["scale_laue_known_physics"].default is False
     assert f["scale_known_spectrum_file"].default is None
+    assert f["scale_known_lorentz_d2"].default is False
+    assert f["scale_known_spectrum_mlp"].default is False
 
 
 def test_it_reaches_the_merge_through_the_factory():

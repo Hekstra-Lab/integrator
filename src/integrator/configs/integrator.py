@@ -813,6 +813,8 @@ class IntegratorCfg:
     scale_known_polarisation_fraction: float = 0.999
     scale_known_e_axis_deg: float = 0.0
     scale_known_spectrum_file: str | None = None
+    scale_known_lorentz_d2: bool = False
+    scale_known_spectrum_mlp: bool = False
     scale_spectrum_degree: int = 40
     # Warm-start G(lambda) from a trained polychromatic_wilson model: an ABSOLUTE
     # path to a file with key 'c' (scripts/extract_spectrum.py from its

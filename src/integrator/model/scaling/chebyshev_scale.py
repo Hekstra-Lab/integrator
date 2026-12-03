@@ -894,6 +894,10 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
         polarisation_fraction: float = 0.999,
         e_axis_deg: float = 0.0,
         spectrum_file: str | None = None,
+        lorentz_d2: bool = False,
+        spectrum_mlp: bool = False,
+        spectrum_mlp_hidden: int = 64,
+        spectrum_mlp_layers: int = 3,
         **kwargs,
     ):
         kwargs.update(lorentz=False, polarization=False, residual=False)
@@ -909,6 +913,30 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
         if spectrum_file is not None:
             self._fit_spectrum(spectrum_file, degree=int(kwargs.get("degree", 40)))
         if freeze:
+            self.spectrum.c.requires_grad_(False)
+        # d^2: the part of the Laue Lorentz factor lambda^4 / sin^2(theta) = 4 d^2 lambda^2
+        # that depends on the reflection alone (the lambda^2 part folds into G). Equal for
+        # every observation of a reflection, so it changes no fit, only the resolution
+        # dependence of the merged I_h, which otherwise carries it (on mos005 the merged
+        # intensities differ from the true F^2 by an overall B of 13-27 A^2).
+        self.lorentz_d2 = bool(lorentz_d2)
+        # G(lambda) as a small MLP in lambda alone instead of the Chebyshev series, zero at
+        # the start like the series: the test of whether the flexible LaueMLPScale's better
+        # fit to the true scale is a better representation of the spectrum.
+        self.spectrum_net = None
+        if spectrum_mlp:
+            if spectrum_file is not None:
+                raise ValueError("spectrum_mlp and spectrum_file are alternatives")
+            layers: list[nn.Module] = []
+            width_in = 1
+            for _ in range(int(spectrum_mlp_layers)):
+                layers += [nn.Linear(width_in, int(spectrum_mlp_hidden)), nn.SiLU()]
+                width_in = int(spectrum_mlp_hidden)
+            head = nn.Linear(width_in, 1)
+            nn.init.zeros_(head.weight)
+            nn.init.zeros_(head.bias)
+            layers.append(head)
+            self.spectrum_net = nn.Sequential(*layers)
             self.spectrum.c.requires_grad_(False)
 
     @torch.no_grad()
@@ -942,7 +970,11 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
         self.lam_hi.fill_(hi)
 
     def log_G(self, wavelength: Tensor) -> Tensor:
-        return self.spectrum.get_log_G(torch.maximum(torch.minimum(wavelength, self.lam_hi), self.lam_lo))
+        lam = torch.maximum(torch.minimum(wavelength, self.lam_hi), self.lam_lo)
+        if self.spectrum_net is not None:
+            x = ((lam - self.spectrum.lam_mid) / self.spectrum.lam_scale).unsqueeze(-1)
+            return self.spectrum_net(x).squeeze(-1)
+        return self.spectrum.get_log_G(lam)
 
     def log_polarisation(self, wavelength: Tensor, x: Tensor, y: Tensor, d: Tensor) -> Tensor:
         two_theta = self._two_theta(wavelength, d)
@@ -953,6 +985,8 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
 
     def forward(self, wavelength, x, y, d, image_num=None, absorption_sh=None) -> Tensor:
         log_s = self.log_G(wavelength) + self.log_polarisation(wavelength, x, y, d)
+        if self.lorentz_d2:
+            log_s = log_s + 2.0 * torch.log(d.clamp_min(1e-6))
         return torch.exp(log_s.clamp(-15.0, 15.0))
 
 
