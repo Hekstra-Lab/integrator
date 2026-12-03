@@ -467,11 +467,14 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         # absorbs a uniform shift, and a tether is negligible against a data gradient
         # rescaled to the training set (+0.2 A^2 per epoch on mos005). Project it back
         # exactly: shift every B by the same amount so the mean is the start's.
-        with torch.no_grad():
-            m = self.model_atoms
-            b = m.b_iso
-            target = (b - b.mean() + self._b0_mean).clamp_min(0.5)
-            m.raw_b.copy_(target + torch.log(-torch.expm1(-target)))
+        # (skipped while B is frozen: it took no step, and the softplus round trip
+        # would perturb it at float precision)
+        if not b_frozen:
+            with torch.no_grad():
+                m = self.model_atoms
+                b = m.b_iso
+                target = (b - b.mean() + self._b0_mean).clamp_min(0.5)
+                m.raw_b.copy_(target + torch.log(-torch.expm1(-target)))
         self._acc_batches = 0
         self._acc_obs = 0
 
