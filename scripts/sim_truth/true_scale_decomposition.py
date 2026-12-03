@@ -226,7 +226,9 @@ def main() -> None:
             spec.c.copy_(c)
             log_g = spec.get_log_G(torch.as_tensor(t["lam_mean"].to_numpy().copy(), dtype=torch.float32)).numpy()
         if a.model_polarisation is not None:
-            from integrator.model.scaling.chebyshev_scale import LaueKnownPhysicsScale
+            from integrator.model.scaling.chebyshev_scale import (
+                LaueKnownPhysicsScale,
+            )
 
             f, ax, bx, by = a.model_polarisation
             k = LaueKnownPhysicsScale(polarisation_fraction=f, e_axis_deg=ax, beam_center=[bx, by],
