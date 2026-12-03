@@ -120,6 +120,10 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         self.log_sigma = nn.Parameter(torch.zeros(n_sh))
         self.log_k = nn.Parameter(torch.zeros(n_sh))
         self.register_buffer("_initialised", torch.zeros((), dtype=torch.bool))
+        # each link trains only its own shell parameters; the other set is never reached
+        unused = (self.log_k,) if self.atom_intensity == "latent" else (self.log_d2, self.log_sigma)
+        for p in unused:
+            p.requires_grad_(False)
 
         # the atoms' own optimiser and gradient accumulator
         for p in self.model_atoms.parameters():
