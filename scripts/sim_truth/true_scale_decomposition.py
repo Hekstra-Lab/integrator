@@ -235,7 +235,74 @@ def join_rb_obs(t: pl.DataFrame, path: Path) -> pl.DataFrame:
     return j
 
 
-def rb_obs_stages(t: pl.DataFrame, path: Path, dataset: str) -> list[dict]:
+def covariate_rows(j: pl.DataFrame, dataset: str, capture: Path | None) -> list[dict]:
+    """Which per-observation covariate the rb fit error e_J = log J - log I_true follows.
+
+    Covariates: mixed_0p25 from the truth table and, with `capture` (window_capture.py
+    --shoebox-metadata, joined on refl_id), log capture_box and foreign_box. For each, at
+    lower cuts of I_true, the correlation with e_J within reflections (means removed)
+    and between reflections (per-reflection means, 1/d^2 trend removed), and the rms of
+    the between-reflection e_J before and after regressing out all covariates jointly.
+    """
+    jj = j.filter(pl.col("J") > 0)
+    covs = ["mixed_0p25"]
+    if capture is not None:
+        c = pl.read_csv(capture).select(pl.col("refl_id").cast(pl.Int64), "capture_box", "foreign_box")
+        jj = jj.with_columns(refl_id=pl.col("refl_ids").round().cast(pl.Int64)).join(c, on="refl_id", how="inner")
+        jj = jj.filter(pl.col("capture_box") > 0).with_columns(log_capture=pl.col("capture_box").log())
+        covs += ["log_capture", "foreign_box"]
+        print(f"capture: {len(jj):,} observations joined")
+    jj = jj.with_columns(e_j=pl.col("J").log() - pl.col("i_true").log())
+    rows = []
+    for cut in (30.0, 300.0):
+        # within reflections
+        w = jj.filter(pl.col("i_true") >= cut)
+        g = np.unique(w["asu_id"].to_numpy(), return_inverse=True)[1]
+        cnt = np.bincount(g)
+        keep = cnt[g] > 1
+        w, g = w.filter(pl.Series(keep)), np.unique(g[keep], return_inverse=True)[1]
+        cnt = np.bincount(g)
+
+        def dm(v, g=g, cnt=cnt):
+            return v - (np.bincount(g, v) / cnt)[g]
+
+        ej = dm(w["e_j"].to_numpy())
+        r = {"dataset": dataset, "stage": f"rb e_J covariates within reflections, I_true >= {cut:g}",
+             "rms_resid": float(ej.std()), "frac_var_explained": float("nan"), "n_obs": len(w)}
+        X = []
+        for cv in covs:
+            x = dm(w[cv].to_numpy().astype(float))
+            X.append(x)
+            r[f"cc_e_J_vs_{cv}"] = float(np.corrcoef(ej, x)[0, 1])
+        _, res = fit(ej, X)
+        r["rms_e_J_after_covariates"] = float(res.std())
+        rows.append(r)
+        # between reflections
+        per = jj.group_by("asu_id").agg(pl.col("e_j").mean(), pl.col("i_true").mean().alias("im"),
+                                        pl.col("d").first(), *[pl.col(cv).mean() for cv in covs])
+        per = per.filter(pl.col("im") >= cut)
+        T = np.column_stack([np.ones(len(per)), 1.0 / per["d"].to_numpy() ** 2])
+
+        def detrend(v, T=T):
+            beta, *_ = np.linalg.lstsq(T, v, rcond=None)
+            return v - T @ beta
+
+        mj = detrend(per["e_j"].to_numpy())
+        r = {"dataset": dataset, "stage": f"rb e_J covariates between reflections, mean I_true >= {cut:g}",
+             "rms_resid": float(mj.std()), "frac_var_explained": float("nan"), "n_reflections": len(per)}
+        X = []
+        for cv in covs:
+            x = detrend(per[cv].to_numpy().astype(float))
+            X.append(x)
+            r[f"cc_e_J_vs_{cv}"] = float(np.corrcoef(mj, x)[0, 1])
+        beta, res = fit(mj, X)
+        r.update({f"coef_{cv}": float(b) for cv, b in zip(covs, beta[1:], strict=True)})
+        r["rms_e_J_after_covariates"] = float(res.std())
+        rows.append(r)
+    return rows
+
+
+def rb_obs_stages(t: pl.DataFrame, path: Path, dataset: str, capture: Path | None = None) -> list[dict]:
     """The rb export's per-observation fit against the truth, within reflections.
 
     Joined on (shot, H, K, L); the shot is image_num or image_num + 1, whichever joins
@@ -311,6 +378,8 @@ def rb_obs_stages(t: pl.DataFrame, path: Path, dataset: str) -> list[dict]:
                      "cc_e_J_vs_e_s": float(np.corrcoef(mj[k], ms[k])[0, 1]),
                      "rms_rel_sigma_h": float(np.sqrt(np.mean(rel_sig[k] ** 2))),
                      "rms_e_J_minus_e_s_over_rel_sigma_h": float(np.sqrt(np.mean((tot[k] / rel_sig[k]) ** 2)))})
+    if "mixed_0p25" in j.columns:
+        rows += covariate_rows(j, dataset, capture)
     return rows
 
 
@@ -338,6 +407,9 @@ def main() -> None:
                          "offset per reflection when --within-reflection; each fitted on half the "
                          "reflections and scored on the other half (rms_resid_heldout)")
     ap.add_argument("--flexible-seed", type=int, default=0)
+    ap.add_argument("--capture", type=Path, default=None,
+                    help="with --rb-obs: window_capture.py --shoebox-metadata output, whose capture_box and "
+                         "foreign_box are correlated with the rb fit error beside mixed_0p25")
     ap.add_argument("--restrict-to-rb-obs", action="store_true",
                     help="decompose only the truth observations that are in --rb-obs, i.e. the shoeboxes "
                          "the model trained on, instead of every observation of the truth table")
@@ -421,7 +493,7 @@ def main() -> None:
     if a.flexible:
         rows += flexible_stages(t, y, g, a, key if demean is not None else None)
     if a.rb_obs is not None:
-        rows += rb_obs_stages(t, a.rb_obs, a.dataset)
+        rows += rb_obs_stages(t, a.rb_obs, a.dataset, a.capture)
 
     if a.run_dir is not None:
         import glob
@@ -496,7 +568,7 @@ def main() -> None:
     for r in rows:
         ex = " ".join(f"{k[4:]} {v:+.2f}" for k, v in r.items() if k.startswith("exp_"))
         extra = " ".join(f"{k} {v:.3f}" for k, v in r.items()
-                         if k.startswith(("cc_", "rms_resid_", "rms_e_", "rms_rel_", "slope_", "chi2_")))
+                         if k.startswith(("cc_", "coef_", "rms_resid_", "rms_e_", "rms_rel_", "slope_", "chi2_")))
         print(f"{r['stage']:20s} rms {r['rms_resid']:.4f}  explained {r['frac_var_explained']:.3f}  {ex} {extra}")
     print(f"wrote {a.out}")
 

@@ -27,6 +27,10 @@ different environments:
     python window_capture.py kernel  --geom noisy/geom_run1.expt --out kernel.npy
     python window_capture.py measure TRUTH_DIR --refl R.refl --expt R.expt \\
         --kernel kernel.npy --method NAME --dataset NAME --out capture.csv
+
+With --shoebox-metadata (a shoebox set's metadata.npy) in place of --refl/--expt, it
+measures inside each shoebox's own bbox: capture_box, the reflection's true photons
+inside it over I_r, and foreign_box, other reflections' true photons inside it over I_r.
 """
 
 from __future__ import annotations
@@ -72,8 +76,62 @@ def kernel(a):
           f"centre {k[r, r]:.4f}; wrote {a.out}")
 
 
+def measure_shoeboxes(a):
+    """Capture and foreign photons inside each shoebox's own bbox, from its metadata.npy.
+
+    Per shoebox (image_num = shot, H, K, L, bbox.0-3 = x0, x1, y0, y1, ends exclusive):
+
+        capture_box = sum_{p in bbox, p owned by the reflection} B_p / I_r
+        foreign_box = sum_{p in bbox, p owned by another reflection} B_p / I_r
+
+    pre-PSF, the window exactly as the shoeboxes cut it (slid inward at panel edges).
+    """
+    import pandas as pd
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from truth_table import hkl_key, load_shot
+
+    m = np.load(a.shoebox_metadata, allow_pickle=True).item()
+    shot = np.rint(m["image_num"]).astype(np.int64)
+    hkl = np.rint(np.stack([m["H"], m["K"], m["L"]], 1)).astype(np.int64)
+    bb = np.rint(np.stack([m[f"bbox.{i}"] for i in range(4)], 1)).astype(np.int64)
+    shots_file = os.path.join(a.truth_dir, f"shots_{a.run}_rank0.h5")
+    rows, n_absent = [], 0
+    for sh in np.unique(shot)[:: a.stride]:
+        B, key, _, _ = load_shot(shots_file, f"shot_{a.run}_{sh:05d}")
+        foot = key >= 0
+        keys, inv = np.unique(key[foot], return_inverse=True)
+        totals = np.bincount(inv, weights=B[foot])
+        for j in np.where(shot == sh)[0]:
+            k = hkl_key(*hkl[j])
+            x0, x1, y0, y1 = bb[j]
+            Bw, kw = B[y0:y1, x0:x1], key[y0:y1, x0:x1]
+            pos = np.searchsorted(keys, k)
+            i_true = totals[pos] if pos < len(keys) and keys[pos] == k else 0.0
+            if i_true <= 0:
+                n_absent += 1
+                continue
+            own = kw == k
+            rows.append(dict(method=a.method, dataset=a.dataset, refl_id=int(m["refl_ids"][j]), shot=int(sh),
+                             h=hkl[j, 0], k=hkl[j, 1], l=hkl[j, 2], i_true=i_true,
+                             capture_box=Bw[own].sum() / i_true,
+                             foreign_box=Bw[(kw >= 0) & ~own].sum() / i_true))
+        print(f"shot {sh}: {len(rows):,} rows so far", flush=True)
+    df = pd.DataFrame(rows)
+    df.to_csv(a.out, mode="a", header=not os.path.exists(a.out), index=False)
+    print(f"{len(df):,} shoeboxes; {n_absent:,} with no true photons; appended to {a.out}")
+    df["bin"] = pd.cut(df.i_true, EDGES, right=False)
+    with pd.option_context("display.width", 250):
+        print(df.groupby("bin", observed=True)[["capture_box", "foreign_box"]].describe(
+            percentiles=[0.05, 0.5, 0.95]).round(4).to_string())
+
+
 def measure(a):
     os.environ.setdefault("HDF5_USE_FILE_LOCKING", "FALSE")
+    if a.shoebox_metadata:
+        return measure_shoeboxes(a)
+    if a.refl is None or a.expt is None:
+        raise SystemExit("measure needs --refl and --expt, or --shoebox-metadata")
     import pandas as pd
     from dials.array_family import flex
     from dxtbx.model.experiment_list import ExperimentListFactory
@@ -153,8 +211,11 @@ def main():
     k.add_argument("--out", required=True)
     m = sub.add_parser("measure")
     m.add_argument("truth_dir")
-    m.add_argument("--refl", required=True)
-    m.add_argument("--expt", required=True, help="experiment list of --refl; maps its id to the image-file frame")
+    m.add_argument("--refl", default=None)
+    m.add_argument("--expt", default=None, help="experiment list of --refl; maps its id to the image-file frame")
+    m.add_argument("--shoebox-metadata", default=None,
+                   help="a shoebox set's metadata.npy in place of --refl/--expt: capture and foreign photons "
+                        "inside each shoebox's own bbox (capture_box, foreign_box), pre-PSF")
     m.add_argument("--kernel", default=None, help="kernel.npy from the kernel subcommand (default: pre-PSF only)")
     m.add_argument("--sizes", type=int, nargs="+", default=[15, 21, 25, 31, 41])
     m.add_argument("--run", type=int, default=1)
