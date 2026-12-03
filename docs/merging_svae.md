@@ -1021,3 +1021,81 @@ Between reflections: the per-reflection means of $e_J$ and $e_s$, each with a li
 - Overlap explains part of the shared error and nothing within reflections. Between reflections (mean $I_\mathrm{true} \ge 300$), the shared $e_J$ correlates 0.44–0.47 with the reflection's mean `mixed_0p25` and 0.41–0.45 with its mean `foreign_box`, positively (fit coefficient 2.2 on `mixed_0p25`: $J$ high where neighbours' photons share the box). Regressing out the three covariates lowers the shared $e_J$ rms from 0.113–0.120 to 0.094–0.103, the same in all three arms. Within reflections every correlation is below 0.07 in magnitude.
 - A reflection's overlap recurs across its observations because its neighbours in reciprocal space project near it on every shot, which is why the error is shared and invisible to the mates' scatter.
 - About 0.10 of shared fit error remains unexplained by capture or overlap, against 0.07 within reflections.
+
+### Overlap after the shoebox mask
+
+`make_sim_shoeboxes.py finalize` masks overlap by nearest predicted centroid (`_apply_overlap_mask`), and the reflections it knows are those of laue.integrate's `integrated.refl` (`--from-refl`): 225,098 of the truth's 1,142,448 observations.
+`window_capture.py --masks` measures the photons on the pixels the model sees, and splits other reflections' photons by whether their owner is itself a shoebox on that image.
+Means over shoeboxes with $I_\mathrm{true} \ge 30$, as fractions of the reflection's own photons:
+
+| quantity | value |
+|---|---|
+| own photons inside the bbox (`capture_box`) | 0.9995 |
+| own photons on valid pixels (`capture_valid`) | 0.9979 |
+| other reflections' photons inside the bbox (`foreign_box`) | 0.1190 |
+| other reflections' photons on valid pixels (`foreign_valid`) | 0.0105 |
+| of which owner is a shoebox (`foreign_valid_listed`) | 0.0027 |
+| of which owner is not a shoebox (`foreign_valid_unlisted`) | 0.0078 |
+
+Correlation of the shared $e_J$ (between reflections, mean $I_\mathrm{true} \ge 300$, $1/d^2$ trend removed) with the reflection's mean of each, `true_scale_decomposition.py --capture` on the `--masks` file:
+
+| arm | `foreign_valid_listed` | `foreign_valid_unlisted` | `mixed_0p25` | shared $e_J$ rms before / after all covariates |
+|---|---|---|---|---|
+| $G(\lambda)$ $P$ $d^2$ | −0.026 | 0.504 | 0.442 | 0.120 / 0.100 |
+| `LaueMLPScale` | −0.005 | 0.532 | 0.470 | 0.116 / 0.094 |
+| MLP$(\lambda, \phi)$ $P$ $d^2$ | 0.017 | 0.528 | 0.467 | 0.116 / 0.094 |
+
+- The mask removes 91% of other reflections' photons from the box, and its residual from neighbours it knows about does not follow the shared error.
+- The shared error follows photons from reflections that are not in the shoebox list and so receive no mask. They are on the valid pixels of the reflection they contaminate.
+- An example, $(0, 7, \bar{14})$ in `_pol_d2`: the observation on image 133 has $I_\mathrm{true} = 12$ and `foreign_valid_unlisted` = 475, and its $J$ is 5,749; the observations on images 134 and 150 have $I_\mathrm{true} = 16{,}544$ and $J$ = 16,485 and 17,020.
+- A remedy available on real data is to predict a wider reflection set for the mask only (the full band with a margin, a lower $d$, no intensity filter), mask those pixels, and integrate the original set. It needs a re-cut of the shoeboxes and one retraining to measure.
+
+### The spectrum MLP given the detector position
+
+`scale_known_mlp_inputs` (default `[lambda]`) widens the input of the MLP that represents $G$ in `LaueKnownPhysicsScale`, on top of the known $P$ and $d^2$.
+`_mlpxy_pol_d2` gives it $(\lambda, x, y)$, which with Bragg's law determines $d$, so it is again a free function of $d$ that is degenerate with $I_h$; `_mlpphi_pol_d2` gives it $(\lambda, \phi)$, the azimuth alone, which does not determine $d$ and remains usable with atoms in the model.
+One training run each; rb export, phenix to 1.70 Å on the pinned flags, truth scores at 1.78 Å.
+
+| scale | R-free F / I | mean S/Mn peak | CC F after $k,B$ / CC I / CC dano vs truth | $e_s$ rms, $I_\mathrm{true} \ge 1$ / $\ge 300$ | shared $e_s$, mean $I_\mathrm{true} \ge 300$ |
+|---|---|---|---|---|---|
+| $G(\lambda)$ $P$ $d^2$ | 0.1026 / 0.1033 | 2.92 | 0.987 / 0.896 / 0.185 | 0.209 / 0.112 | 0.111 |
+| MLP$(\lambda)$ $P$ $d^2$ | 0.1018 / 0.1009 | 2.88 | 0.985 / 0.860 / 0.182 | 0.192 / 0.108 | 0.106 |
+| MLP$(\lambda, \phi)$ $P$ $d^2$ | 0.1019 / 0.1019 | 2.91 | 0.985 / 0.863 / 0.179 | 0.238 / 0.132 | 0.114 |
+| MLP$(\lambda, x, y)$ $P$ $d^2$ | 0.1062 / 0.1063 | 2.52 | 0.986 / 0.884 / 0.162 | 0.190 / 0.119 | 0.101 |
+| `LaueMLPScale` on $(\lambda, x, y, d)$ | 0.0960 / 0.0958 | 3.35 | 0.968 / 0.754 / 0.217 | 0.128 / 0.093 | 0.254 |
+
+- Neither detector input reaches the within-reflection scale error of `LaueMLPScale` (0.128); the azimuth alone raises it (0.238 against 0.192 for $\lambda$ alone).
+- $(\lambda, x, y)$ keeps the shared scale error of the $d^2$ arms (0.101) and loses 0.004 in R-free and 0.4 in peak height against them, within the 0.005 run-to-run R-free noise of one unseeded training for R-free.
+- The within-reflection advantage of `LaueMLPScale` is therefore not reproduced by detector position on top of $P$ and $d^2$; with $d$ an explicit input and no known terms, it is the only arm whose scale error is below the free step-function fits (0.163–0.184).
+
+### Against careless's merges of the same shoeboxes
+
+careless (seed 1, `--studentt-likelihood-dof=64`) merging the per-observation exports of the same `pc_m0_default_25` shoeboxes, scored by the same `score_merged_vs_truth.py` at 1.78 Å:
+
+| merge | CC F after $k,B$ | CC I | CC dano | $R_F$ after $k,B$ |
+|---|---|---|---|---|
+| careless, laue.integrate | 0.939 | 0.859 | 0.109 | 0.136 |
+| careless, `geom_both` $i_\mathrm{rb}$ | 0.942 | 0.810 | 0.122 | 0.120 |
+| careless, B1 $i_\mathrm{rb}$ | 0.944 | 0.810 | 0.128 | 0.103 |
+| joint, $G(\lambda)$ $P$ $d^2$ | 0.987 | 0.896 | 0.185 | 0.065 |
+| joint, `LaueMLPScale` | 0.968 | 0.754 | 0.217 | 0.093 |
+
+careless's deficit is concentrated in the lowest-resolution shell (CC F after $k,B$ 0.86–0.88 against 0.96 for the $d^2$ arms); in shells 1–9 the two are within 0.01.
+
+### CC½ and CCanom by image halves
+
+`rb_half_dataset_stats.py` merges each random half of the images from `merged_rb.obs.csv` by the export's GLS and correlates the halves in 10 equal-count $d$ bins, as `careless.stats` does on careless's `_xval_0.mtz`; 3 splits.
+In both cases the halves share the trained model (here profile, background and scale; there the scale).
+
+| merge | CC½ Pearson, bin 1 (lowest $d^{-1}$) / 2 / 10 | CC½ Spearman, bin 1 |
+|---|---|---|
+| careless, B1 $i_\mathrm{rb}$ | 0.966 / 0.990 / 0.855 | 0.991 |
+| careless, laue.integrate | 0.965 / 0.985 / 0.797 | 0.985 |
+| joint, $G(\lambda)$ $P$ $d^2$ | 0.607 / 0.962 / 0.857 | 0.983 |
+| joint, `LaueMLPScale` | 0.552 / 0.968 / 0.832 | 0.986 |
+| joint, MLP$(\lambda, x, y)$ $P$ $d^2$ | 0.572 / 0.955 / 0.753 | 0.979 |
+
+- In the outer bin the joint $d^2$ arms equal B1 (0.857 against 0.855).
+- The first-bin Pearson value is set by a few reflections: Spearman is 0.98 there for every arm. They are observations contaminated by reflections outside the shoebox list, such as image 133 of $(0, 7, \bar{14})$ above, which the export's Gaussian GLS averages in at full weight; careless's Student-$t$ likelihood down-weights them. In that shell $\eta^2 x_h^2$ dominates $v$, so the weights are nearly equal across the mates.
+- The first bin also extends to 49.5 Å here against 28.2 Å in careless's, from 4 observations beyond 28.2 Å.
+- CCanom is 0.0 ± 0.05 beyond the first two bins for every merge, careless included; it does not separate the arms on this data.
