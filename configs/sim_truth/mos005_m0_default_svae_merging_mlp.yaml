@@ -1,0 +1,84 @@
+# mos005_m0_default_svae_merging_mlp: mos005_m0_default_svae_merging.yaml with the flexible scale.
+# Differs in the scale alone: LaueMLPScale on (lambda, x, y, d) (scale_mlp_hidden 64, scale_mlp_layers 4,
+# no per-image embedding, no positional encoding, head init sd 0.05) in place of LaueSpectralScale.
+# The control for the physical scales: true_scale_decomposition.py --within-reflection finds nothing smooth
+# beyond the spectrum and polarisation on this sim, so a flexible scale can match spectrum + P at best;
+# whether it does worse, by trading against I_h as LaueMLPScale did on hewl_1118, is what this measures.
+mode: polychromatic
+integrator:
+  name: svae_merging
+  args:
+    encoder_out: 32
+    mc_samples: 50
+    data_dim: 2d
+    d: 1
+    h: 25
+    w: 25
+    dmin: 1.63
+    n_hkl: 36061
+    responsibility_gate_init: -2.0
+    wilson_alpha: 1.0
+    wilson_centric_prior: true
+    merge_kl_weight: 1.0
+    scaling_lr: 0.001
+    scale_laue_spectral: false
+    scale_spectrum_degree: 40
+    scale_laue_mlp: true
+    scale_head_init_std: 0.05
+    scale_lambda_min: 1.01
+    scale_lambda_max: 1.19
+    scale_beam_center: [2074.5, 2181.5]
+    scale_r_max: 1721.0
+    scale_mlp_hidden: 64
+    scale_mlp_layers: 4
+    predict_keys: [refl_ids, is_test, qi_mean, qi_var, qbg_mean, qbg_var, d, wavelength, qp_mean, asu_id,
+      H, K, L]
+optimizer: {lr: 0.001, weight_decay: 0.0, lr_schedule: cosine_warmup, warmup_epochs: 5, lr_min: 1.0e-05}
+surrogates:
+  qp:
+    name: geometric_basis_profile
+    args:
+      latent_dim: 12
+      init_std: 0.5
+      prior_scale: 3.0
+      output_dim: 625
+      local_shift: true
+      steer: true
+      beam_center: [2074.5, 2181.5]
+      lambda_min: 1.01
+      lambda_max: 1.19
+      profile_shape: [1, 25, 25]
+      input_dim: 32
+loss:
+  name: monochromatic_wilson
+  args: {init_G: 1528.8, init_B: 14.9, b_min: 1.0, intensity_kl_weight: 0.0, background_kl_weight: 1.0,
+    profile_kl_weight: 1.0, bg_rate: 1.0, bg_concentration: 1.0, n_bins: 30, lp_correction: false}
+data_loader:
+  name: polychromatic_data
+  args:
+    data_dir: /n/netscratch/hekstra_lab/Lab/laldama/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge
+    batch_size: 2048
+    validation_split: 0.2
+    num_workers: 8
+    include_test: true
+    subset_size: null
+    resolution_cutoff: null
+    min_valid_pixels: 10
+    transform: anscombe
+    group_by_asu_id: true
+    group_by_key: nonanom_id
+    max_obs_per_hkl: null
+    shoebox_file_names: {data_dir: /n/netscratch/hekstra_lab/Lab/laldama/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge,
+      counts: counts.npy, masks: masks.npy, reference: metadata.npy, standardized_counts: null}
+trainer: {max_epochs: 60, accelerator: gpu, devices: 1, logger: true, precision: '32', check_val_every_n_epoch: 5,
+  log_every_n_steps: 10, deterministic: false, enable_checkpointing: true, gradient_clip_val: 1.0, gradient_clip_algorithm: norm}
+checkpoint: {save_top_k: -1, every_n_epochs: 5}
+encoders:
+- name: profile_encoder
+  args:
+    data_dim: 2d
+    encoder_out: 32
+    input_shape: [25, 25]
+    output_activation: none
+- name: intensity_encoder
+  args: {data_dim: 2d, encoder_out: 32}
