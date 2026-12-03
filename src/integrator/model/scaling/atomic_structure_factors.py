@@ -54,6 +54,9 @@ class AtomicStructureFactors(nn.Module):
         anisou: str = "keep",
         solvent_units: str = "grid",
         solvent_dmin_nonzero: float = 3.0,
+        solvent_falloff: str = "debye_waller",
+        solvent_d_half_init: float = 3.59,
+        solvent_n_init: float = 5.0,
     ):
         super().__init__()
         cls = _anomalous_sfcalculator_cls()
@@ -114,6 +117,16 @@ class AtomicStructureFactors(nn.Module):
             self.register_buffer("F_mask", f_mask)
             self.raw_k_sol = nn.Parameter(_softplus_inverse(torch.tensor(k_sol_init)))
             self.raw_B_sol = nn.Parameter(_softplus_inverse(torch.tensor(B_sol_init)))
+            # `debye_waller`: k_sol exp(-B_sol s^2). `sigmoid`: TorchRef's (0.6.4)
+            # k_sol exp(-ln2 (s^2 / s_half^2)^n), s^2 = 1/(4 d^2); n = 1 is a Debye-Waller
+            # factor with B = ln2 / s_half^2, larger n a sharper cut at d_half.
+            if solvent_falloff not in ("debye_waller", "sigmoid"):
+                raise ValueError(f"solvent_falloff must be 'debye_waller' or 'sigmoid', got {solvent_falloff!r}")
+            self.solvent_falloff = solvent_falloff
+            if solvent_falloff == "sigmoid":
+                ss_half = 1.0 / (4.0 * solvent_d_half_init**2)
+                self.log_ss_half = nn.Parameter(torch.tensor(float(np.log(ss_half))))
+                self.log_n_exp = nn.Parameter(torch.tensor(float(np.log(solvent_n_init))))
 
         hasu = np.asarray(self.sfcalc.Hasu_array, dtype=np.int64)
         d = torch.as_tensor(self.sfcalc.dHasu, dtype=torch.float32)
@@ -175,10 +188,16 @@ class AtomicStructureFactors(nn.Module):
         self.sfcalc.atom_pos_orth = self.atom_pos_mu.detach()
         self.sfcalc.atom_b_iso = self.atom_b_iso.detach()
         if self.bulk_solvent:
-            k_sol = F.softplus(self.raw_k_sol)
-            B_sol = F.softplus(self.raw_B_sol)
-            fc = fc + k_sol * torch.exp(-B_sol * self.s_sq) * self.F_mask
+            fc = fc + self.solvent_scale() * self.F_mask
         return (fc * fc.conj()).real
+
+    def solvent_scale(self) -> Tensor:
+        """The real factor multiplying F_mask per reflection: k_sol times the falloff."""
+        k_sol = F.softplus(self.raw_k_sol)
+        if getattr(self, "solvent_falloff", "debye_waller") == "sigmoid":
+            ratio = (self.s_sq / self.log_ss_half.exp()).clamp_min(1e-12)
+            return k_sol * torch.exp((-math.log(2.0) * ratio.pow(self.log_n_exp.exp())).clamp_min(-30.0))
+        return k_sol * torch.exp(-F.softplus(self.raw_B_sol) * self.s_sq)
 
     def e_sq(self, f_sq: Tensor | None = None) -> Tensor:
         """|E_c|^2: |F_calc|^2 over its shell mean (detached), mean 1 per shell."""

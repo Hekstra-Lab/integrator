@@ -34,3 +34,17 @@ def test_grid_mask_scales_with_the_grid():
 def test_unknown_units_raise():
     with pytest.raises(ValueError):
         AtomicStructureFactors(PDB, dmin=3.0, anisou="drop", solvent_units="bogus")
+
+
+def test_sigmoid_falloff_at_n_1_is_debye_waller():
+    import math
+
+    import torch
+
+    dw = AtomicStructureFactors(PDB, dmin=3.0, anisou="drop", solvent_units="e_per_A3", B_sol_init=60.0)
+    # n = 1: exp(-ln2 s^2 / s_half^2) = exp(-B s^2) with s_half^2 = ln2 / B, s_half = 1 / (2 d_half)
+    d_half = math.sqrt(60.0 / (4.0 * math.log(2.0)))
+    sg = AtomicStructureFactors(PDB, dmin=3.0, anisou="drop", solvent_units="e_per_A3",
+                                solvent_falloff="sigmoid", solvent_d_half_init=d_half, solvent_n_init=1.0)
+    with torch.no_grad():
+        assert torch.allclose(dw.solvent_scale(), sg.solvent_scale(), rtol=1e-4)

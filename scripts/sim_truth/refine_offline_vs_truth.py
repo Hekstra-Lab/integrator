@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import inspect
 import json
 import sys
 import time
@@ -68,6 +69,7 @@ def main() -> None:
     a = ap.parse_args()
 
     from torchref import LBFGSRefinement
+    from torchref.refinement.base_refinement import DEFAULT_GROUP_WEIGHTS, Refinement
     from torchref.refinement.weighting import ManualWeighting
 
     out = Path(a.out_dir)
@@ -80,11 +82,15 @@ def main() -> None:
 
     for label, w_geom, w_adp in ARMS:
         t0 = time.time()
-        ref = LBFGSRefinement(data_file=str(mtz), pdb=a.start, french_wilson=False,
-                              anomalous=False, adp_mode="isotropic", max_res=a.dmin, verbose=0)
-        # TorchRef reads its group weights from `weighting` when it builds the loss state
-        ref.weighting = ManualWeighting({"xray": 1.0, "geometry": w_geom,
-                                         "geometry/ramachandran": 0.0, "adp": w_adp})
+        kwargs = dict(data_file=str(mtz), pdb=a.start, french_wilson=False, anomalous=False,
+                      adp_mode="isotropic", max_res=a.dmin)
+        if "verbose" in inspect.signature(Refinement.__init__).parameters:  # 0.6.x only
+            kwargs["verbose"] = 0
+        ref = LBFGSRefinement(**kwargs)
+        # TorchRef reads its group weights from `weighting` when it builds the loss state;
+        # start from its own defaults (which gain keys between versions) and set two
+        weights = dict(DEFAULT_GROUP_WEIGHTS, geometry=w_geom, adp=w_adp)
+        ref.weighting = ManualWeighting(weights)
         ref.refine_everything(macro_cycles=a.macro_cycles)
         rwork, rfree = (float(x) for x in ref.get_rfactor())
         pdb = out / f"torchref_geom{w_geom:g}_adp{w_adp:g}.pdb"
