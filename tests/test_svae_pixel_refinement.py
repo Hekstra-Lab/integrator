@@ -6,6 +6,7 @@ posterior is k|F_c|^2 to 1/sqrt(K) with zero KL; a training step sends gradient 
 atoms only through the accumulator, and an atom step moves them.
 """
 
+import math
 import sys
 from pathlib import Path
 
@@ -151,3 +152,67 @@ def test_no_atom_step_before_atom_start_epoch(tmp_path):
     m._discard_atom_gradient()
     assert torch.equal(m.model_atoms.x.detach(), x0)
     assert all(getattr(p, "_acc", None) is None for p in m.model_atoms.refinable()["xyz"])
+
+
+def test_marginal_quadrature_matches_the_closed_form_without_background(tmp_path):
+    """b = 0: int Gamma(I; k, r) prod_p Poisson(c_p | s I p_p) dI is closed form (negative binomial)."""
+    m = construct_integrator(_pix_cfg(tmp_path, "marginal"))
+    m.train()
+    rows = torch.tensor([5, 9])
+    fsq = m.model_atoms.f_sq().detach()[rows]
+    with torch.no_grad():
+        m.log_d2.fill_(math.log(1e-3))
+        m.log_sigma.fill_(math.log(2.0))
+    mean, var = m._sigma_a_moments(fsq, rows, m.log_d2.exp(), m.log_sigma.exp())
+    k, r = (mean**2 / var), (mean / var)
+    g = torch.Generator().manual_seed(0)
+    n_obs, n_pix = 4, 25
+    prof = torch.rand(n_obs, n_pix, generator=g)
+    prof = prof / prof.sum(1, keepdim=True)
+    s = torch.rand(n_obs, generator=g) + 0.5
+    inverse = torch.tensor([0, 0, 1, 1])
+    i_true = mean[inverse]
+    counts = torch.poisson((s * i_true)[:, None] * prof, generator=g)
+    mask = torch.ones(n_obs, n_pix)
+
+    class _Bg:
+        mean = torch.full((n_obs,), 1e-12)
+
+    working = torch.tensor([True, True])
+    # posterior used only to place the nodes
+    C = torch.zeros(2).index_add_(0, inverse, counts.sum(1))
+    E = torch.zeros(2).index_add_(0, inverse, s * prof.sum(1))
+    nll = m._pixel_marginal_nll(counts, mask, prof, s, _Bg(), inverse, rows, working, fsq,
+                                k + C, r + E, k, r)
+    log_closed = (k * r.log() - torch.lgamma(k) + torch.lgamma(k + C) - (k + C) * (r + E).log())
+    log_closed = log_closed + torch.zeros(2).index_add_(0, inverse, (counts * torch.log(s[:, None] * prof)).sum(1))
+    assert float(nll) == pytest.approx(float(-log_closed.sum()), rel=1e-3)
+
+
+def test_marginal_training_step_moves_the_atoms(tmp_path):
+    m = construct_integrator(_pix_cfg(tmp_path, "marginal"))
+    m.train()
+    batch = _batch_with_hkl(m.model_atoms, m.row_free)
+
+    class _T:
+        num_training_batches = 1
+        log_dir = None
+
+    object.__setattr__(m, "_pix_trainer", _T())
+    cls = m.__class__
+    saved = cls.__dict__.get("trainer")
+    cls.trainer = property(lambda self: getattr(self, "_pix_trainer"))
+    try:
+        x0 = m.model_atoms.x.detach().clone()
+        m.on_train_batch_start(batch, 0)
+        out = m.training_step(batch, 0)
+        assert m._marginal_nll is not None and torch.isfinite(m._marginal_nll)
+        (out["loss"] if isinstance(out, dict) else out).backward()
+        assert m.model_atoms.x.grad is not None and m.model_atoms.x.grad.abs().sum() > 0
+        m.on_after_backward()
+        assert not torch.equal(m.model_atoms.x.detach(), x0)
+    finally:
+        if saved is None:
+            del cls.trainer
+        else:
+            cls.trainer = saved

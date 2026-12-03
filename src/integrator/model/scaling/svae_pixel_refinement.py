@@ -71,8 +71,8 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         for key in ("pdb_path", "chem_data", "rfree_mtz_path"):
             if getattr(cfg, key) is None:
                 raise ValueError(f"svae_pixel_refinement requires {key}.")
-        if cfg.atom_intensity not in ("latent", "direct"):
-            raise ValueError(f"atom_intensity must be 'latent' or 'direct', got {cfg.atom_intensity!r}")
+        if cfg.atom_intensity not in ("latent", "direct", "marginal"):
+            raise ValueError(f"atom_intensity must be 'latent', 'direct' or 'marginal', got {cfg.atom_intensity!r}")
         if cfg.gate_em_iters:
             raise ValueError("svae_pixel_refinement: the gate EM fixed point uses the Wilson prior; "
                              "set gate_em_iters: 0.")
@@ -80,6 +80,9 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
 
         self.atom_intensity = cfg.atom_intensity
         self.direct_concentration = float(cfg.direct_concentration)
+        self.marginal_nodes = int(cfg.marginal_nodes)
+        self.marginal_width = float(cfg.marginal_width)
+        self._marginal_nll = None
         st = gemmi.read_structure(cfg.pdb_path)
         names = sorted({r.name for ch in st[0] for r in ch})
         self._work_dir = Path(tempfile.mkdtemp(prefix="pixref_"))
@@ -121,7 +124,7 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         self.log_k = nn.Parameter(torch.zeros(n_sh))
         self.register_buffer("_initialised", torch.zeros((), dtype=torch.bool))
         # each link trains only its own shell parameters; the other set is never reached
-        unused = (self.log_k,) if self.atom_intensity == "latent" else (self.log_d2, self.log_sigma)
+        unused = (self.log_d2, self.log_sigma) if self.atom_intensity == "direct" else (self.log_k,)
         for p in unused:
             p.requires_grad_(False)
 
@@ -237,8 +240,11 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         # the data part of the conjugate update, without the Wilson prior
         a_data = alpha_h - self.alpha_W
         b_data = beta_h - tau_h
-        if self.atom_intensity == "latent":
-            mean, var = self._sigma_a_moments(fsq_rows, safe, self.log_d2.detach().exp(),
+        if self.atom_intensity in ("latent", "marginal"):
+            # marginal: the network's posterior takes the sigma_A prior with the atoms
+            # detached; the atoms' gradient is the exact pixel marginal below
+            f_prior = fsq_rows.detach() if self.atom_intensity == "marginal" else fsq_rows
+            mean, var = self._sigma_a_moments(f_prior, safe, self.log_d2.detach().exp(),
                                               self.log_sigma.detach().exp())
             k0 = (mean**2 / var.clamp(min=1e-12)).clamp(min=1e-3)
             r0 = (mean / var.clamp(min=1e-12)).clamp(min=1e-12)
@@ -253,7 +259,62 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         self._prior_working = (working, k0, r0)
         self._prior_rows = safe
         qi_h = Gamma(alpha_w.clamp(min=1e-6), beta_w.clamp(min=1e-12))
+        self._marginal_nll = None
+        if self.atom_intensity == "marginal" and self.training and bool(working.any()):
+            self._marginal_nll = self._pixel_marginal_nll(
+                counts, mask, profile_mean, scale, qbg, inverse, safe, working, fsq_rows,
+                alpha_w.detach(), beta_w.detach(), k0.detach(), r0.detach())
         return qi_h, alpha_w, beta_w, inverse, unique, tau_h, qbg, r
+
+    def _pixel_marginal_nll(self, counts, mask, profile_mean, scale, qbg, inverse, rows, working, fsq_rows,
+                            alpha_post, beta_post, k_prior, r_prior) -> Tensor:
+        """-sum_h log int p_sigmaA(I | F_c,h) prod_i prod_p Poisson(c_ip | s_i I p_ip + b_i) dI, working rows.
+
+        The integral is a quadrature over `marginal_nodes` points log-spaced across the
+        union of the posterior's and the prior's +-`marginal_width` sd ranges (both
+        detached, so the nodes are fixed numbers). The pixel term at each node is then
+        constant in the atoms and is computed without gradient; the atoms enter through
+        the sigma_A density at the nodes alone. Profile, background and scale are the
+        network's, detached: this term trains the atoms only.
+        """
+        n_k, w = self.marginal_nodes, self.marginal_width
+        with torch.no_grad():
+            b = counts.shape[0]
+            m = mask.reshape(b, -1).float()
+            c = counts.clamp(min=0).reshape(b, -1).float() * m
+            p = profile_mean.reshape(b, -1).float() * m
+            s = scale.reshape(-1).float()
+            bg = qbg.mean.reshape(-1).float()
+            mu_q, sd_q = alpha_post / beta_post, alpha_post.sqrt() / beta_post
+            mu_p, sd_p = k_prior / r_prior, k_prior.sqrt() / r_prior
+            hi = torch.maximum(mu_q + w * sd_q, mu_p + w * sd_p).clamp(min=1e-6)
+            lo = torch.minimum(mu_q - w * sd_q, mu_p - w * sd_p)
+            lo = torch.maximum(lo, 1e-4 * hi)
+            t = torch.linspace(0.0, 1.0, n_k, device=c.device)
+            u = lo.log()[:, None] + (hi.log() - lo.log())[:, None] * t[None, :]   # (H, K)
+            nodes = u.exp()
+            du = (hi.log() - lo.log())[:, None] / (n_k - 1)
+            trap = torch.ones(n_k, device=c.device)
+            trap[0] = trap[-1] = 0.5
+            log_w = torch.log(du * trap[None, :]) + u                             # dI = I du
+            # per observation and node: sum_p c log(s I p + b) - (s I sum_p p + P b)
+            node_obs = nodes[inverse]                                              # (B, K)
+            ll_obs = torch.empty_like(node_obs)
+            chunk = 16
+            for j in range(0, n_k, chunk):
+                ik = node_obs[:, j:j + chunk]                                      # (B, k)
+                lam = s[:, None, None] * ik[:, None, :] * p[:, :, None] + bg[:, None, None]
+                lam = torch.where(m[:, :, None] > 0, lam.clamp(min=1e-12), torch.ones_like(lam))
+                ll_obs[:, j:j + chunk] = (c[:, :, None] * lam.log()).sum(1) - (
+                    s[:, None] * ik * p.sum(1, keepdim=True) + (m.sum(1) * bg)[:, None])
+            ll_h = torch.zeros(alpha_post.shape[0], n_k, device=c.device).index_add_(0, inverse, ll_obs)
+        # the atoms' sigma_A density at the nodes (attached), D and Sigma detached
+        mean, var = self._sigma_a_moments(fsq_rows, rows, self.log_d2.detach().exp(), self.log_sigma.detach().exp())
+        kk = (mean**2 / var.clamp(min=1e-12)).clamp(min=1e-3)
+        rr = (mean / var.clamp(min=1e-12)).clamp(min=1e-12)
+        log_prior = (kk * rr.log() - torch.lgamma(kk))[:, None] + (kk[:, None] - 1.0) * u - rr[:, None] * nodes
+        log_marg = torch.logsumexp(log_w + log_prior + ll_h, dim=1)
+        return -(log_marg[working]).sum()
 
     # ------------------------------------------------------------------
     # forward: metadata for the merge, F_calc once per batch
@@ -291,7 +352,7 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
     def _sigma_a_free_loss(self, qi_h: Gamma) -> Tensor:
         """-E_q[log p_sigmaA(I_h)] over the batch's free rows, q and the atoms detached."""
         rows = getattr(self, "_prior_rows", None)
-        if rows is None or self.atom_intensity != "latent":
+        if rows is None or self.atom_intensity == "direct":
             return self.log_d2.sum() * 0.0
         free = self.row_free[rows] & (rows >= 0)
         if not bool(free.any()):
@@ -315,8 +376,10 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         n = batch[0].shape[0]
         # the free-set sigma_A term, scaled like the parent's per-observation mean
         qi_h = getattr(self, "_last_qi_h", None)
-        if qi_h is not None and self.atom_intensity == "latent":
+        if qi_h is not None and self.atom_intensity in ("latent", "marginal"):
             extra = self._sigma_a_free_loss(qi_h) / n
+            if self.atom_intensity == "marginal" and getattr(self, "_marginal_nll", None) is not None:
+                extra = extra + self._marginal_nll / n
             if isinstance(out, dict):
                 out["loss"] = out["loss"] + extra
             else:
@@ -420,7 +483,7 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         m = self.model_atoms
         row = {"epoch": int(self.current_epoch), "mean_b": float(m.b_iso.mean()),
                "rmsd_from_start": float((m.x.detach() - self.x_start).pow(2).sum(1).mean().sqrt())}
-        if self.atom_intensity == "latent":
+        if self.atom_intensity in ("latent", "marginal"):
             row["d_lowres"] = float(self.log_d2.exp()[0].sqrt())  # D of the lowest shell, |F_c| -> sqrt(I) units
         if m.refine_solvent:
             row["k_sol"] = float(torch.nn.functional.softplus(m.asf.raw_k_sol))

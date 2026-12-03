@@ -933,6 +933,10 @@ class IntegratorCfg:
     # gradient is discarded), so the atoms do not chase an untrained network; and a
     # per-epoch multiplicative decay of the atoms' learning rates (1.0: constant).
     atom_start_epoch: int = 0
+    # `svae_pixel_refinement`, atom_intensity `marginal`: quadrature nodes and the
+    # half-width (in posterior/prior sd) of the range they cover
+    marginal_nodes: int = 96
+    marginal_width: float = 8.0
     atom_lr_gamma: float = 1.0
 
     def __post_init__(self):
