@@ -28,6 +28,13 @@ reflection -- what a merging scale must explain; a factor of h alone (the d^2 in
 Laue Lorentz factor) drops out there, because the merged I_h absorbs it. Observations with i_true below --min-itrue are left
 out: they sit at the band edges, where log s is dominated by the edge cut-off.
 
+With --flexible, log s - log P is also fitted as a free step function of quantile bins
+of lambda, of (lambda, d), of (lambda, x, y) and of (lambda, x, y, d): the lowest rms a
+scale of those variables can reach, which tests for terms joint in lambda and d (the
+spectrum integrated over a spot's wavelength band, whose width depends on d) that the
+additive stages above cannot represent. Each is also scored with its cells fitted on half
+the reflections and the other half held out.
+
 With --checkpoint, a trained merging run's LaueSpectralScale G(lambda) is evaluated
 at every observation and scored against log s with the overall level removed (a
 gauge of the merge), as rms and CC.
@@ -133,6 +140,72 @@ def poly3(g: dict) -> list[np.ndarray]:
     return out
 
 
+def quantile_bins(v: np.ndarray, n: int) -> np.ndarray:
+    edges = np.quantile(v, np.linspace(0, 1, n + 1)[1:-1])
+    return np.searchsorted(edges, v)
+
+
+def twoway(y: np.ndarray, refl: np.ndarray, cell: np.ndarray, n_iter: int = 200,
+           tol: float = 1e-7) -> tuple[np.ndarray, np.ndarray]:
+    """Least squares y = a[refl] + f[cell] by alternating projections (Gauss-Seidel)."""
+    n_c, n_r = cell.max() + 1, refl.max() + 1
+    cnt_c = np.maximum(np.bincount(cell, minlength=n_c), 1)
+    cnt_r = np.maximum(np.bincount(refl, minlength=n_r), 1)
+    a = np.bincount(refl, y, minlength=n_r) / cnt_r
+    f = np.zeros(n_c)
+    for _ in range(n_iter):
+        f_new = np.bincount(cell, y - a[refl], minlength=n_c) / cnt_c
+        a = np.bincount(refl, y - f_new[cell], minlength=n_r) / cnt_r
+        done = np.abs(f_new - f).max() < tol
+        f = f_new
+        if done:
+            break
+    return a, f
+
+
+def flexible_stages(t: pl.DataFrame, y: np.ndarray, g: dict, a, key: np.ndarray | None) -> list[dict]:
+    """Free step functions of binned (lambda, x, y, d) on log s - log P.
+
+    The rms each leaves is the lowest any scale of those variables reaches at that
+    bin size; the held-out rms (cells fitted on half the reflections, offsets refitted
+    on the other half) shows how much of the in-sample gain is the cells' own noise.
+    """
+    target = y - g["polarisation"]
+    refl = key if key is not None else np.zeros(len(y), dtype=np.int64)
+    rng = np.random.default_rng(a.flexible_seed)
+    half = rng.random(refl.max() + 1) < 0.5
+    train = half[refl]
+    lam, xs, ys, d = (t[c].to_numpy() for c in ("lam_mean", "x_cen", "y_cen", "d"))
+    specs = {
+        "free G(lambda) 100 bins + P": [(lam, 100)],
+        "free G(lambda) 400 bins + P": [(lam, 400)],
+        "free G(lambda, d) 40x20 + P": [(lam, 40), (d, 20)],
+        "free G(lambda, x, y) 40x6x6 + P": [(lam, 40), (xs, 6), (ys, 6)],
+        "free G(lambda, x, y, d) 20x6x6x10 + P": [(lam, 20), (xs, 6), (ys, 6), (d, 10)],
+        "free G(lambda, x, y, d) 40x8x8x20 + P": [(lam, 40), (xs, 8), (ys, 8), (d, 20)],
+    }
+    rows = []
+    for name, axes in specs.items():
+        cell = np.zeros(len(y), dtype=np.int64)
+        for v, n in axes:
+            cell = cell * n + quantile_bins(v, n)
+        _, cell = np.unique(cell, return_inverse=True)
+        _, f = twoway(target, refl, cell)
+        r_in = target - f[cell] - (np.bincount(refl, target - f[cell]) / np.bincount(refl))[refl]
+        # held out: cells from the training half only, offsets refitted on the test half
+        tr_r = np.unique(refl[train], return_inverse=True)[1]
+        _, f_tr = twoway(target[train], tr_r, cell[train])
+        seen = np.bincount(cell[train], minlength=cell.max() + 1) > 0
+        te = ~train & seen[cell]
+        te_r = np.unique(refl[te], return_inverse=True)[1]
+        z = target[te] - f_tr[cell[te]]
+        r_out = z - (np.bincount(te_r, z) / np.bincount(te_r))[te_r]
+        rows.append({"dataset": a.dataset, "stage": name, "rms_resid": r_in.std(),
+                     "frac_var_explained": 1 - r_in.var() / y.var(), "rms_resid_heldout": r_out.std(),
+                     "n_cells": int(cell.max() + 1), "frac_heldout_scored": float(te.sum() / (~train).sum())})
+    return rows
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--truth-table", type=Path, required=True)
@@ -151,6 +224,12 @@ def main() -> None:
                     metavar=("FRACTION", "E_AXIS_DEG", "BEAM_X", "BEAM_Y"),
                     help="the checkpoint's scale is LaueKnownPhysicsScale with this polarisation: "
                          "its log P is added to the learned log G before scoring")
+    ap.add_argument("--flexible", action="store_true",
+                    help="also fit log s - log P as a free step function of quantile bins of lambda, of "
+                         "(lambda, d), of (lambda, x, y) and of (lambda, x, y, d), jointly with one "
+                         "offset per reflection when --within-reflection; each fitted on half the "
+                         "reflections and scored on the other half (rms_resid_heldout)")
+    ap.add_argument("--flexible-seed", type=int, default=0)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--within-reflection", action="store_true",
                     help="subtract each reflection's mean (Friedel-separate) from log s and from every "
@@ -216,6 +295,9 @@ def main() -> None:
     beta, r = fit(y, phys_terms + [onehot] + poly3(g))
     rows.append({"dataset": a.dataset, "stage": "+residual(x,y,d)", "rms_resid": r.std(),
                  "frac_var_explained": 1 - r.var() / y.var()})
+
+    if a.flexible:
+        rows += flexible_stages(t, y, g, a, key if demean is not None else None)
 
     if a.run_dir is not None:
         import glob
@@ -289,7 +371,7 @@ def main() -> None:
             w.writerow(r)
     for r in rows:
         ex = " ".join(f"{k[4:]} {v:+.2f}" for k, v in r.items() if k.startswith("exp_"))
-        extra = " ".join(f"{k} {v:.3f}" for k, v in r.items() if k.startswith("cc_"))
+        extra = " ".join(f"{k} {v:.3f}" for k, v in r.items() if k.startswith(("cc_", "rms_resid_")))
         print(f"{r['stage']:20s} rms {r['rms_resid']:.4f}  explained {r['frac_var_explained']:.3f}  {ex} {extra}")
     print(f"wrote {a.out}")
 
