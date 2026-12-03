@@ -35,6 +35,11 @@ spectrum integrated over a spot's wavelength band, whose width depends on d) tha
 additive stages above cannot represent. Each is also scored with its cells fitted on half
 the reflections and the other half held out.
 
+With --rb-obs, a merged rb export's per-observation table (`pred.py
+--write-merged-rb-obs`) is joined to the truth, and within reflections the model
+scale's error log s_model - log s_true is set beside the observation fit's error
+log J - log I_true and their difference, the mates' scatter.
+
 With --checkpoint, a trained merging run's LaueSpectralScale G(lambda) is evaluated
 at every observation and scored against log s with the overall level removed (a
 gauge of the merge), as rms and CC.
@@ -206,6 +211,54 @@ def flexible_stages(t: pl.DataFrame, y: np.ndarray, g: dict, a, key: np.ndarray 
     return rows
 
 
+def rb_obs_stages(t: pl.DataFrame, path: Path, dataset: str) -> list[dict]:
+    """The rb export's per-observation fit against the truth, within reflections.
+
+    Joined on (shot, H, K, L); the shot is image_num or image_num + 1, whichever joins
+    more rows, and |lambda - lam_mean| on the joined rows is printed as a check. With
+    each reflection's mean removed over the joined observations of J > 0,
+
+        e_s = log s_model - log s_true      the model scale's error
+        e_J = log J - log I_true            the observation fit's error (gain drops out)
+        e_J - e_s = log y, demeaned         the mates' scatter, which eta sees
+
+    per lower cut of I_true: rms of each, their correlation and the slope of e_J on e_s.
+    """
+    o = pl.read_csv(path)
+    tt = t.with_columns(shot_n=pl.col("shot").str.split("_").list.last().cast(pl.Int64))
+    best = None
+    for off in (0, 1):
+        oo = o.with_columns(shot_n=pl.col("image_num").round().cast(pl.Int64) + off,
+                            h=pl.col("H").round().cast(pl.Int64), k=pl.col("K").round().cast(pl.Int64),
+                            l=pl.col("L").round().cast(pl.Int64))
+        j = oo.join(tt.with_columns(pl.col("h", "k", "l").cast(pl.Int64)), on=["shot_n", "h", "k", "l"], how="inner")
+        if best is None or len(j) > len(best[1]):
+            best = (off, j)
+    off, j = best
+    dlam = (j["wavelength"] - j["lam_mean"]).abs()
+    print(f"rb obs: {len(o):,} rows, {len(j):,} joined to the truth (shot = image_num + {off}); "
+          f"|lambda - lam_mean| median {dlam.median():.5f} A, p95 {dlam.quantile(0.95):.5f} A")
+    rows = []
+    for cut in (1.0, 30.0, 100.0, 300.0):
+        jj = j.filter((pl.col("J") > 0) & (pl.col("i_true") >= cut))
+        g = jj.select(pl.struct("ah", "ak", "al", "plus").rank("dense"))[:, 0].to_numpy() - 1
+        cnt = np.bincount(g)
+        keep = cnt[g] > 1
+        jj, g = jj.filter(pl.Series(keep)), np.unique(g[keep], return_inverse=True)[1]
+        cnt = np.bincount(g)
+
+        def dm(v, g=g, cnt=cnt):
+            return v - (np.bincount(g, v) / cnt)[g]
+
+        e_s = dm(np.log(jj["scale"].to_numpy())) - dm(jj["log_s"].to_numpy())
+        e_j = dm(np.log(jj["J"].to_numpy())) - dm(np.log(jj["i_true"].to_numpy()))
+        rows.append({"dataset": dataset, "stage": f"rb obs, I_true >= {cut:g}", "rms_resid": e_s.std(),
+                     "n_obs": len(jj), "rms_e_J": e_j.std(), "rms_e_J_minus_e_s": (e_j - e_s).std(),
+                     "cc_e_J_vs_e_s": float(np.corrcoef(e_j, e_s)[0, 1]),
+                     "slope_e_J_on_e_s": float((e_j * e_s).sum() / (e_s * e_s).sum())})
+    return rows
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--truth-table", type=Path, required=True)
@@ -230,6 +283,10 @@ def main() -> None:
                          "offset per reflection when --within-reflection; each fitted on half the "
                          "reflections and scored on the other half (rms_resid_heldout)")
     ap.add_argument("--flexible-seed", type=int, default=0)
+    ap.add_argument("--rb-obs", type=Path, default=None,
+                    help="a merged rb export's per-observation table (pred.py --write-merged-rb-obs): "
+                         "its scale and its observation fits J scored against the truth within "
+                         "reflections (rms_resid is then the scale's error, rms_e_J the fit's)")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--within-reflection", action="store_true",
                     help="subtract each reflection's mean (Friedel-separate) from log s and from every "
@@ -298,6 +355,8 @@ def main() -> None:
 
     if a.flexible:
         rows += flexible_stages(t, y, g, a, key if demean is not None else None)
+    if a.rb_obs is not None:
+        rows += rb_obs_stages(t, a.rb_obs, a.dataset)
 
     if a.run_dir is not None:
         import glob
@@ -371,7 +430,8 @@ def main() -> None:
             w.writerow(r)
     for r in rows:
         ex = " ".join(f"{k[4:]} {v:+.2f}" for k, v in r.items() if k.startswith("exp_"))
-        extra = " ".join(f"{k} {v:.3f}" for k, v in r.items() if k.startswith(("cc_", "rms_resid_")))
+        extra = " ".join(f"{k} {v:.3f}" for k, v in r.items()
+                         if k.startswith(("cc_", "rms_resid_", "rms_e_", "slope_")))
         print(f"{r['stage']:20s} rms {r['rms_resid']:.4f}  explained {r['frac_var_explained']:.3f}  {ex} {extra}")
     print(f"wrote {a.out}")
 

@@ -54,6 +54,8 @@ from torch import Tensor
 
 logger = logging.getLogger(__name__)
 EPS = 1e-6
+# metadata columns collect_observations keeps, when present, to identify each observation
+ID_KEYS = ("refl_ids", "image_num", "H", "K", "L", "wavelength")
 
 
 def fit_observations(
@@ -155,6 +157,7 @@ class MergedRB:
     n_obs: np.ndarray    # (n_hkl,) observations merged
     eta: np.ndarray      # (n_shells,) relative scale error per shell
     shell_edges: np.ndarray  # (n_shells + 1,) in 1/d^2
+    obs_table: dict[str, np.ndarray] | None = None  # per observation, with return_obs
 
 
 def merge(
@@ -166,12 +169,17 @@ def merge(
     estimate_scale_error: bool = True,
     device: str = "cpu",
     chunk: int = 65536,
+    return_obs: bool = False,
 ) -> MergedRB:
     """Iterate weights, eta and the GLS merge from the model's own E[I_h].
 
     `obs` holds per-observation tensors: counts, mask, profile (N, P) and background,
     scale, d, asu_id (N,), and optionally `Vp` (N,), the profile term in J units,
     taken once by `collect_observations`.
+
+    With `return_obs`, `obs_table` holds the last pass's per-observation y = J / s,
+    J, v_stat, v, the scale and the merged value x_h, beside any identifier columns
+    `collect_observations` kept (refl_ids, image_num, H, K, L, wavelength).
     """
     if n_iter < 1:
         raise ValueError("n_iter must be at least 1")
@@ -206,7 +214,13 @@ def merge(
         logger.info("merged rb pass %d: eta per shell %s", it + 1, np.round(eta, 3).tolist())
     n_obs = np.bincount(g, minlength=n_hkl)
     sig = np.where(wsum > 0, 1.0 / np.sqrt(np.maximum(wsum, 1e-300)), 0.0)
-    return MergedRB(I=x, sigI=sig, n_obs=n_obs, eta=eta, shell_edges=edges)
+    table = None
+    if return_obs:
+        s_obs = obs["scale"].double().cpu().numpy()
+        table = {k: obs[k].cpu().numpy() for k in ID_KEYS if k in obs}
+        table.update(asu_id=g, d=obs["d"].cpu().numpy(), scale=s_obs, y=y, J=y * s_obs,
+                     v_stat=v_stat, v=v, x_h=x[g], shell=shell)
+    return MergedRB(I=x, sigI=sig, n_obs=n_obs, eta=eta, shell_edges=edges, obs_table=table)
 
 
 @torch.no_grad()
@@ -240,6 +254,9 @@ def collect_observations(integrator, loader, device) -> tuple[dict[str, Tensor],
         for k, v in (("counts", c), ("mask", m), ("profile", p), ("background", bg), ("scale", scale),
                      ("d", metadata["d"].reshape(-1)), ("asu_id", asu), ("Vp", r["Vp"])):
             keep[k].append(v.detach().float().cpu() if k != "asu_id" else v.detach().cpu())
+        for k in ID_KEYS:
+            if k in metadata and torch.is_tensor(metadata[k]):
+                keep.setdefault(k, []).append(metadata[k].reshape(-1).detach().float().cpu())
     obs = {k: torch.cat(v) for k, v in keep.items()}
     return obs, x_model
 

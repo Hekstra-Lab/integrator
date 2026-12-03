@@ -101,3 +101,19 @@ def test_at_least_one_pass(n_iter):
     obs, I = _simulate(n_hkl=20)
     with pytest.raises(ValueError):
         merge(obs, len(I), x_init=I, n_iter=n_iter)
+
+
+def test_return_obs_is_the_last_pass_and_leaves_the_merge_unchanged():
+    obs, I = _simulate(n_hkl=200)
+    obs["image_num"] = torch.arange(len(obs["asu_id"]), dtype=torch.float32)
+    plain = merge(obs, len(I), x_init=I.copy(), n_iter=2, n_shells=4)
+    res = merge(obs, len(I), x_init=I.copy(), n_iter=2, n_shells=4, return_obs=True)
+    assert plain.obs_table is None
+    np.testing.assert_array_equal(res.I, plain.I)
+    t = res.obs_table
+    np.testing.assert_array_equal(t["image_num"], obs["image_num"].numpy())
+    np.testing.assert_allclose(t["J"], t["y"] * t["scale"])
+    # the merge is the GLS mean of the table's y at the table's v
+    g = t["asu_id"]
+    x = np.bincount(g, t["y"] / t["v"], minlength=len(I)) / np.bincount(g, 1 / t["v"], minlength=len(I))
+    np.testing.assert_allclose(x, res.I, rtol=1e-10)

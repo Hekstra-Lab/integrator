@@ -97,6 +97,14 @@ def parse_args():
         "the counts and free of the Wilson prior; F by French-Wilson. Off by default.",
     )
     parser.add_argument(
+        "--write-merged-rb-obs",
+        action="store_true",
+        help="With --write-merged-rb-mtz, also write the rb export's per-observation fit "
+        "(refl_ids, image_num, H, K, L, wavelength, asu_id, d, scale, J, y = J / s, "
+        "v_stat, v, x_h) beside it as <name>.obs.csv. Written even when the MTZ exists, "
+        "which is then left as it is. Off by default.",
+    )
+    parser.add_argument(
         "--refine-atoms",
         type=str,
         default=None,
@@ -158,8 +166,15 @@ def parse_args():
     return parser.parse_args()
 
 
-def _write_merged_rb(integrator, data_loader, metadata_path, crystal_yaml, out_path):
-    """The merged rb export of a merging model (`integrator.cli.utils.merged_rb`)."""
+def _write_merged_rb(integrator, data_loader, metadata_path, crystal_yaml, out_path,
+                     obs_path=None, write_mtz=True):
+    """The merged rb export of a merging model (`integrator.cli.utils.merged_rb`).
+
+    With `obs_path`, also the last pass's per-observation fit as a CSV (identifiers,
+    J, y = J / s, variances, the scale and the merged value), for scoring the scale
+    and the observation fits against a simulation's truth. `write_mtz=False` writes
+    only that table, leaving an existing MTZ and its eta table untouched.
+    """
     import csv
     from pathlib import Path
 
@@ -180,7 +195,16 @@ def _write_merged_rb(integrator, data_loader, metadata_path, crystal_yaml, out_p
         loader = data_loader.predict_dataloader()
     logger.info("merged rb: collecting observations")
     obs, x_model = collect_observations(integrator, loader, device)
-    res = merge(obs, len(x_model), x_model, device=str(device))
+    res = merge(obs, len(x_model), x_model, device=str(device), return_obs=obs_path is not None)
+    if obs_path is not None:
+        tab = res.obs_table
+        with open(obs_path, "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(list(tab))
+            w.writerows(zip(*(np.asarray(v).tolist() for v in tab.values()), strict=True))
+        logger.info("merged rb: wrote %s", obs_path)
+    if not write_mtz:
+        return
     hkl = _load_asu_hkl(metadata_path.parent / "asu_id_to_hkl.pt")
     crystal = _yaml.safe_load(Path(crystal_yaml).read_text())
     cell = gemmi.UnitCell(*crystal["cell"])
@@ -428,7 +452,13 @@ def main():
             )
             need_merged = not out_path.exists()
             need_rb = rb_path is not None and not rb_path.exists()
-            if need_merged or need_rb:
+            obs_path = (
+                rb_path.with_suffix(".obs.csv")
+                if rb_path is not None and args.write_merged_rb_obs
+                else None
+            )
+            need_obs = obs_path is not None and not obs_path.exists()
+            if need_merged or need_rb or need_obs:
                 logger.info("Writing merged .mtz for epoch %d", epoch)
                 # The merging models (conjugate/deepsets/amortized) have no
                 # hkl_table; their merged intensities come from get_merged_qi()
@@ -490,13 +520,15 @@ def main():
                             crystal_yaml_path=crystal_yaml,
                             out_path=out_path,
                         )
-                    if need_rb:
+                    if need_rb or need_obs:
                         _write_merged_rb(
                             integrator,
                             data_loader,
                             data_dir / ref_name,
                             crystal_yaml,
                             rb_path,
+                            obs_path=obs_path if need_obs else None,
+                            write_mtz=need_rb,
                         )
                 elif need_merged:
                     from integrator.cli.utils.merged_mtz_writer import (
