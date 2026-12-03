@@ -216,3 +216,16 @@ def test_marginal_training_step_moves_the_atoms(tmp_path):
             del cls.trainer
         else:
             cls.trainer = saved
+
+
+def test_b_takes_no_step_before_atom_b_start_epoch(tmp_path):
+    m = construct_integrator(_pix_cfg(tmp_path, "marginal", atom_b_start_epoch=5))
+    b0 = m.model_atoms.b_iso.detach().clone()
+    x0 = m.model_atoms.x.detach().clone()
+    groups = m.model_atoms.refinable()
+    for p in groups["b"] + groups["xyz"]:
+        p._acc = torch.randn_like(p) * 100.0
+    m._acc_batches = 1
+    m._atom_step(1)
+    assert torch.equal(m.model_atoms.b_iso.detach(), b0)
+    assert not torch.equal(m.model_atoms.x.detach(), x0)

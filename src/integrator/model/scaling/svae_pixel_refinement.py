@@ -140,6 +140,7 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
             [{"params": ps, "lr": lrs[name]} for name, ps in self._atom_groups.items()])
         self.atom_accumulate_batches = int(cfg.atom_accumulate_batches)
         self.atom_start_epoch = int(cfg.atom_start_epoch)
+        self.atom_b_start_epoch = int(cfg.atom_b_start_epoch)
         self.atom_lr_gamma = float(cfg.atom_lr_gamma)
         self.w_geometry = float(cfg.atom_restraint_weight)
         self.b_similarity_esd = 5.0
@@ -444,8 +445,13 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
             e = e + self.w_geometry * self.restraints.b_similarity(b, self.b_similarity_esd)
             e.backward()
         norms = {}
+        b_frozen = int(getattr(self, "current_epoch", 0)) < self.atom_b_start_epoch
         for name, ps in self._atom_groups.items():
             for p in ps:
+                if name == "b" and b_frozen:
+                    p._acc = None
+                    p.grad = None
+                    continue
                 acc = getattr(p, "_acc", None)
                 data = acc * scale if acc is not None else torch.zeros_like(p)
                 restr = p.grad if p.grad is not None else torch.zeros_like(p)
