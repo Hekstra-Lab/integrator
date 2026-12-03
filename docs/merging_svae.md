@@ -1012,4 +1012,12 @@ Between reflections: the per-reflection means of $e_J$ and $e_s$, each with a li
 - The bright $\sigma_h$ is too small mainly through errors every mate of a reflection shares, which the mates' scatter cannot show and $\eta$ cannot estimate: a shared fit error of 0.11–0.12 in all three arms (against 0.066–0.070 within reflections) and a shared scale error.
 - The shared scale error is a function of $h$ that a merge absorbs into $I_h$: 0.45 without the Lorentz $d^2$ (`_pol`), 0.11 with it (`_pol_d2`), 0.26 for the MLP, whose $d$ input does not reproduce $d^2$. It is the same effect as the CC I of 0.49 against 0.90 in the Lorentz table.
 - For `_pol_d2` the remaining ratio of 2.9 matches the 2–3.6$\times$ bright-end $\sigma$ deficit; its shared fit error (0.12) and shared scale error (0.11) contribute about equally, correlated 0.40.
-- What makes the fit error common to a reflection's observations is open; the window's capture of each spot's true photons (`window_capture.py`) and overlap with neighbouring spots (`mixed_0p25` in the truth table) are the candidates to test.
+
+### What the shared fit error follows
+
+`window_capture.py measure --shoebox-metadata` measures, inside each shoebox's own 25 × 25 bbox, the reflection's true photons over $I_\mathrm{true}$ (`capture_box`) and other reflections' true photons over $I_\mathrm{true}$ (`foreign_box`); `true_scale_decomposition.py --capture` sets both, and the truth table's `mixed_0p25`, beside $e_J$.
+
+- Capture is complete: median 1.000 in every brightness bin, 5th percentile 0.9993–0.9997 above 300 photons. Its correlation with $e_J$ is 0.03–0.07 within reflections and it does not explain the shared error.
+- Overlap explains part of the shared error and nothing within reflections. Between reflections (mean $I_\mathrm{true} \ge 300$), the shared $e_J$ correlates 0.44–0.47 with the reflection's mean `mixed_0p25` and 0.41–0.45 with its mean `foreign_box`, positively (fit coefficient 2.2 on `mixed_0p25`: $J$ high where neighbours' photons share the box). Regressing out the three covariates lowers the shared $e_J$ rms from 0.113–0.120 to 0.094–0.103, the same in all three arms. Within reflections every correlation is below 0.07 in magnitude.
+- A reflection's overlap recurs across its observations because its neighbours in reciprocal space project near it on every shot, which is why the error is shared and invisible to the mates' scatter.
+- About 0.10 of shared fit error remains unexplained by capture or overlap, against 0.07 within reflections.
