@@ -907,6 +907,23 @@ class IntegratorCfg:
     # flags of the DHFR sim end at 1.70 A, and reflections beyond the atoms' list
     # are left out of their target.
     atom_dmin: float | None = None
+    # `svae_pixel_refinement` only: the link between F_calc and a working
+    # reflection's intensity (`latent`: the sigma_A prior on svae_merging's conjugate
+    # posterior; `direct`: I_h = k_s |F_c|^2, a Gamma of concentration
+    # `direct_concentration`), the atom blocks refined, their Adam learning rates
+    # (positions in A, B in A^2, occupancy logits, solvent raw parameters) and how many
+    # batches of atom gradient are accumulated per atom step (0: one epoch).
+    atom_intensity: str = "latent"
+    direct_concentration: float = 1.0e5
+    riding_hydrogens: bool = False
+    refine_occupancy: bool = False
+    refine_solvent: bool = False
+    sigma_a_shells: int = 10
+    atom_lr_xyz: float = 0.005
+    atom_lr_b: float = 0.2
+    atom_lr_occ: float = 0.05
+    atom_lr_solvent: float = 0.01
+    atom_accumulate_batches: int = 0
 
     def __post_init__(self):
         if self.data_dim not in ("2d", "3d"):

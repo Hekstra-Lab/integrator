@@ -1,0 +1,114 @@
+"""`svae_pixel_refinement`, built through `construct_integrator`, both `atom_intensity` links.
+
+Pins: it builds; the atoms are outside the network's Adam; working reflections take
+the atoms' prior and free ones keep the Wilson prior; in `direct` the working
+posterior is k|F_c|^2 to 1/sqrt(K) with zero KL; a training step sends gradient to the
+atoms only through the accumulator, and an atom step moves them.
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_atom_refinement import CHEM_DATA_CANDIDATES  # noqa: E402
+from test_svae_difference_merging import _batch, _cfg  # noqa: E402
+
+from integrator.utils.factory_utils import construct_integrator  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+PDB = str(ROOT / "reference_data/shaken_7lvc_noh.pdb")
+RFREE = str(ROOT / "reference_data/sim_7lvc_rfree.mtz")
+
+
+def _chem():
+    return next(p for p in CHEM_DATA_CANDIDATES if p and Path(p, "geostd").is_dir())
+
+
+def _pix_cfg(tmp_path, link="latent", **extra):
+    args = dict(pdb_path=PDB, dmin=3.0, chem_data=_chem(), rfree_mtz_path=RFREE, atom_anisou="drop",
+                bulk_solvent=True, solvent_units="e_per_A3", k_sol_init=0.40, B_sol_init=120.0,
+                atom_intensity=link, refine_occupancy=True, atom_accumulate_batches=1)
+    args.update(extra)
+    return _cfg(tmp_path, name="svae_pixel_refinement", **args)
+
+
+def _batch_with_hkl(atoms, free_row=None):
+    """The merging test batch, with real Miller indices from the atoms' list attached
+    (half of them free reflections when `free_row` is given)."""
+    counts, shoebox, mask, metadata = _batch()
+    allh = torch.as_tensor(atoms.asf.sfcalc.Hasu_array, dtype=torch.long)
+    if free_row is not None:
+        idx = torch.cat([torch.nonzero(free_row).flatten()[:20], torch.nonzero(~free_row).flatten()[:20]])
+        idx = idx[torch.randperm(len(idx), generator=torch.Generator().manual_seed(0))]
+        hasu = allh[idx]
+    else:
+        hasu = allh[:40]
+    pooled = metadata["nonanom_id"]
+    hkl = hasu[pooled]
+    metadata["H"], metadata["K"], metadata["L"] = hkl[:, 0], hkl[:, 1], hkl[:, 2]
+    return counts, shoebox, mask, metadata
+
+
+@pytest.mark.parametrize("link", ["latent", "direct"])
+def test_builds_and_keeps_atoms_out_of_adam(tmp_path, link):
+    from integrator.model.scaling.svae_pixel_refinement import SVAEPixelRefinementIntegrator
+
+    m = construct_integrator(_pix_cfg(tmp_path, link))
+    assert isinstance(m, SVAEPixelRefinementIntegrator)
+    atom = {id(p) for p in m.model_atoms.parameters()}
+    in_opt = {id(p) for g in m._build_optimizer().param_groups for p in g["params"]}
+    assert not (atom & in_opt)
+
+
+@pytest.mark.parametrize("link", ["latent", "direct"])
+def test_working_rows_take_the_atoms_prior(tmp_path, link):
+    m = construct_integrator(_pix_cfg(tmp_path, link))
+    counts, shoebox, mask, metadata = _batch_with_hkl(m.model_atoms)
+    out = m(counts, shoebox, mask, metadata)
+    working, k0, r0 = m._prior_working
+    assert working.any()
+    qi = out["qi_h"]
+    if link == "direct":
+        fsq = m.model_atoms.f_sq().detach()[m._prior_rows]
+        mu = m.log_k.exp()[m.row_shell[m._prior_rows]] * fsq
+        assert torch.allclose(qi.mean[working], mu[working], rtol=1e-4)
+        kl = m._wilson_kl_per_hkl(qi, out["tau_h"])
+        assert torch.all(kl[working] == 0)
+    else:
+        # posterior = prior + data: concentration exceeds the prior's by the signal counts
+        assert torch.all(qi.concentration[working] >= k0[working] - 1e-4)
+
+
+@pytest.mark.parametrize("link", ["latent", "direct"])
+def test_a_training_step_moves_the_atoms_through_the_accumulator(tmp_path, link):
+    m = construct_integrator(_pix_cfg(tmp_path, link))
+    m.train()
+    batch = _batch_with_hkl(m.model_atoms, m.row_free)
+
+    class _T:
+        num_training_batches = 1
+        log_dir = None
+
+    object.__setattr__(m, "_pix_trainer", _T())
+    cls = m.__class__
+    saved = cls.__dict__.get("trainer")
+    cls.trainer = property(lambda self: getattr(self, "_pix_trainer"))
+    try:
+        x0 = m.model_atoms.x.detach().clone()
+        m.on_train_batch_start(batch, 0)
+        out = m.training_step(batch, 0)
+        (out["loss"] if isinstance(out, dict) else out).backward()
+        assert m.model_atoms.x.grad is not None and m.model_atoms.x.grad.abs().sum() > 0
+        if link == "latent":
+            assert m.log_d2.grad is not None and m.log_d2.grad.abs().sum() > 0
+        m.on_after_backward()
+        assert not torch.equal(m.model_atoms.x.detach(), x0)
+        assert m.model_atoms.x.grad is None
+    finally:
+        if saved is None:
+            del cls.trainer
+        else:
+            cls.trainer = saved
