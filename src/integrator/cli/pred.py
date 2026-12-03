@@ -81,6 +81,16 @@ def parse_args():
         help="Write merged MTZ from scaling model checkpoint (e.g. merged.mtz)",
     )
     parser.add_argument(
+        "--write-merged-rb-mtz",
+        type=str,
+        default=None,
+        help="With --write-merged-mtz, also write the merged rb export under this name "
+        "(integrator.cli.utils.merged_rb): the model's profile, background and scale, "
+        "a joint (J, b) profile fit per observation at weights from the merged value, "
+        "and a GLS merge charging the scale's own error, estimated per shell. Linear in "
+        "the counts and free of the Wilson prior; F by French-Wilson. Off by default.",
+    )
+    parser.add_argument(
         "--no-finalize-merge",
         action="store_true",
         help="For merging models, skip the post-training full-dataset merge "
@@ -124,6 +134,48 @@ def parse_args():
     )
 
     return parser.parse_args()
+
+
+def _write_merged_rb(integrator, data_loader, metadata_path, crystal_yaml, out_path):
+    """The merged rb export of a merging model (`integrator.cli.utils.merged_rb`)."""
+    import csv
+    from pathlib import Path
+
+    import torch
+
+    import gemmi
+    import numpy as np
+    import yaml as _yaml
+
+    from integrator.cli.utils.merged_mtz_writer import _finalize_merged_mtz, _load_asu_hkl
+    from integrator.cli.utils.merged_rb import collect_observations, french_wilson, merge
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    integrator.to(device)
+    try:
+        loader = data_loader.predict_dataloader(grouped=True)
+    except TypeError:
+        loader = data_loader.predict_dataloader()
+    logger.info("merged rb: collecting observations")
+    obs, x_model = collect_observations(integrator, loader, device)
+    res = merge(obs, len(x_model), x_model, device=str(device))
+    hkl = _load_asu_hkl(metadata_path.parent / "asu_id_to_hkl.pt")
+    crystal = _yaml.safe_load(Path(crystal_yaml).read_text())
+    cell = gemmi.UnitCell(*crystal["cell"])
+    sg = gemmi.SpaceGroup(str(crystal.get("space_group", "P1")).split("(")[0].strip())
+    seen = res.n_obs > 0
+    F = np.zeros_like(res.I)
+    sigF = np.zeros_like(res.I)
+    F[seen], sigF[seen] = french_wilson(hkl[seen], res.I[seen], res.sigI[seen], cell, sg)
+    _finalize_merged_mtz(F, sigF, res.I, res.sigI, seen=seen, metadata_path=metadata_path,
+                         crystal_yaml_path=Path(crystal_yaml), out_path=out_path,
+                         asu_id_to_hkl_path=None)
+    with open(Path(out_path).with_suffix(".eta.csv"), "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["shell", "inv_d2_lo", "inv_d2_hi", "eta"])
+        for k, e in enumerate(res.eta):
+            w.writerow([k, res.shell_edges[k], res.shell_edges[k + 1], e])
+    logger.info("merged rb: wrote %s; eta per shell %s", out_path, np.round(res.eta, 3).tolist())
 
 
 def main():
@@ -312,7 +364,12 @@ def main():
             )
             crystal_yaml = data_dir / "crystal.yaml"
             out_path = ckpt_dir / args.write_merged_mtz
-            if not out_path.exists():
+            rb_path = (
+                ckpt_dir / args.write_merged_rb_mtz if args.write_merged_rb_mtz else None
+            )
+            need_merged = not out_path.exists()
+            need_rb = rb_path is not None and not rb_path.exists()
+            if need_merged or need_rb:
                 logger.info("Writing merged .mtz for epoch %d", epoch)
                 # The merging models (conjugate/deepsets/amortized) have no
                 # hkl_table; their merged intensities come from get_merged_qi()
@@ -367,13 +424,22 @@ def main():
                         except TypeError:
                             finalize_loader = data_loader.predict_dataloader()
                         integrator.finalize_merge(finalize_loader)
-                    write_merged_mtz_from_integrator(
-                        integrator=integrator,
-                        metadata_path=data_dir / ref_name,
-                        crystal_yaml_path=crystal_yaml,
-                        out_path=out_path,
-                    )
-                else:
+                    if need_merged:
+                        write_merged_mtz_from_integrator(
+                            integrator=integrator,
+                            metadata_path=data_dir / ref_name,
+                            crystal_yaml_path=crystal_yaml,
+                            out_path=out_path,
+                        )
+                    if need_rb:
+                        _write_merged_rb(
+                            integrator,
+                            data_loader,
+                            data_dir / ref_name,
+                            crystal_yaml,
+                            rb_path,
+                        )
+                elif need_merged:
                     from integrator.cli.utils.merged_mtz_writer import (
                         write_merged_mtz_from_checkpoint,
                     )

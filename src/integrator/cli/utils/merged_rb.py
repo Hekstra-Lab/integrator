@@ -1,0 +1,258 @@
+"""A linear, calibrated merge for the models that merge internally: the merged rb export.
+
+`svae_merging` writes its conjugate posterior of I_h. That posterior is built from the
+counts the responsibility gate assigns to signal, Sum r c, which is not linear in the
+true intensity (on the mos005 sim the merged I runs from 0.14 of a least-squares fit to
+I_true for the weakest half to 0.73 for the brightest 1%), and its variance counts
+only those photons, not the background under them or the scale's own error (the
+spread of z = (I - k I_true) / sigma is 54 to 140). This keeps the model's profile,
+background and scale and replaces the readout:
+
+Per observation i of reflection h, with the model's rate s_i I_h p + b_i on the valid
+pixels and pixel weights w = m / (s_i x_h p + b_i) taken from the MERGED value x_h and
+the model's background, (J_i, b_i) are fitted jointly by weighted least squares,
+
+    [F_II F_Ib; F_Ib F_bb] [J; b] = [Sum w p c; Sum w c],
+    F_II = Sum w p^2, F_Ib = Sum w p, F_bb = Sum w,
+
+so J_i estimates s_i I_h and its variance is exactly V_i = [F^-1]_II = 1 / (F_II -
+F_Ib^2 / F_bb). Fitting J with b held at the model's background and charging the
+Schur variance would pair an estimator with another estimator's variance, and the
+model's b comes from the gate, which for a weak spot leaves signal photons in it. With weights from x_h the fit is linear in the counts and its weights do not depend on
+the observation's own noise. Weights from each observation's own fit, as the
+per-observation rb export uses, would in principle let a downward fluctuation lower
+its variance and gain weight; on simulated shoeboxes that bias was not measurable
+(+0.09 photons on reflections with sigma 8), because that fit floors its own estimate
+at zero in the weights and the variance there is dominated by the background, so the
+choice rests on the principle rather than on a measured necessity.
+
+Each observation then gives y_i = J_i / s_i with variance
+
+    v_i = V_i / s_i^2 + Vp_i / s_i^2 + eta^2 x_h^2
+
+where Vp_i is the spread of J_i over profile-posterior samples and eta is the relative
+per-observation scale error, estimated per resolution shell by the method of moments
+so that the scatter of symmetry mates has chi^2 / (n - 1) = 1 (AIMLESS's SDadd). The
+merge is the generalised least squares estimate
+
+    x_h = Sum y_i / v_i / Sum 1 / v_i,     sigma_h^2 = 1 / Sum 1 / v_i,
+
+which for a known background and fixed weights is the weighted least squares fit of I_h
+to all of h's pixels at once, since each J_i is that observation's sufficient
+statistic. x_h, eta and the weights are iterated from the model's own E[I_h].
+Negative x_h are kept; amplitudes come from French-Wilson.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+from torch import Tensor
+
+logger = logging.getLogger(__name__)
+EPS = 1e-6
+
+
+def fit_observations(
+    counts: Tensor,
+    mask: Tensor,
+    profile: Tensor,
+    background: Tensor,
+    scale: Tensor,
+    x_obs: Tensor,
+    profile_samples: Tensor | None = None,
+) -> dict[str, Tensor]:
+    """Profile fit of each observation at weights from the merged intensity.
+
+    Args:
+        counts, mask, profile: (B, P); `profile` is the model's mean profile.
+        background: (B,) per-pixel background.
+        scale: (B,) the model's scale s_i.
+        x_obs: (B,) the current merged intensity of each observation's reflection.
+        profile_samples: optional (S, B, P) profile-posterior samples; their fits at
+            the same weights give the profile term Vp.
+
+    Returns:
+        `y` (B,) = J / s, `v_stat` (B,) = (V + Vp) / s^2, and `J`, `V`, `Vp`.
+    """
+    m = mask.to(counts.dtype)
+    c = counts.clamp_min(0.0) * m
+    p = profile * m
+    b = background.reshape(-1, 1)
+    J_rate = (scale * x_obs.clamp_min(0.0)).reshape(-1, 1)
+    w = m / (J_rate * p + b).clamp_min(EPS)
+
+    def joint(pp):
+        f_ii = (w * pp * pp).sum(-1)
+        f_ib = (w * pp).sum(-1)
+        f_bb = w.sum(-1)
+        det = (f_ii * f_bb - f_ib * f_ib).clamp_min(EPS)
+        r_p = (w * pp * c).sum(-1)
+        r_1 = (w * c).sum(-1)
+        return (f_bb * r_p - f_ib * r_1) / det, f_bb / det
+
+    J, V = joint(p)
+    Vp = torch.zeros_like(V)
+    if profile_samples is not None and profile_samples.shape[0] > 1:
+        Js, _ = joint(profile_samples * m.unsqueeze(0))
+        Vp = Js.var(0, unbiased=True)
+    s = scale.clamp_min(EPS)
+    return {"y": J / s, "v_stat": (V + Vp) / s.pow(2), "J": J, "V": V, "Vp": Vp}
+
+
+def _gls(y: np.ndarray, v: np.ndarray, g: np.ndarray, n_groups: int) -> tuple[np.ndarray, np.ndarray]:
+    wsum = np.bincount(g, 1.0 / v, minlength=n_groups)
+    x = np.bincount(g, y / v, minlength=n_groups) / np.maximum(wsum, 1e-300)
+    return x, wsum
+
+
+def estimate_eta(y, v_stat, g, n_groups, shell, n_shells, iters: int = 50) -> np.ndarray:
+    """eta per shell such that the mates' chi^2 equals its degrees of freedom.
+
+    For each shell, over reflections with more than one observation, find eta^2 >= 0
+    with Sum_h Sum_i (y_i - x_h)^2 / v_i = Sum_h (n_h - 1), v_i = v_stat_i + eta^2 x_h^2
+    and x_h the GLS mean under those v. The sum falls as eta^2 rises, so bisection
+    finds the root; where the statistical variance alone already gives chi^2 below
+    its degrees of freedom, eta is 0.
+    """
+    n_h = np.bincount(g, minlength=n_groups)
+    eta = np.zeros(n_shells)
+    for k in range(n_shells):
+        sel = (shell == k) & (n_h[g] > 1)
+        if sel.sum() < 10:
+            continue
+        ys, vs, gs = y[sel], v_stat[sel], g[sel]
+        _, gi = np.unique(gs, return_inverse=True)
+        ng = gi.max() + 1
+        dof = np.bincount(gi, minlength=ng).sum() - ng
+
+        def chi2(e2, ys=ys, vs=vs, gi=gi, ng=ng):
+            x, _ = _gls(ys, vs, gi, ng)
+            for _ in range(3):  # x and v depend on each other
+                v = vs + e2 * np.maximum(x[gi], 0.0) ** 2
+                x, _ = _gls(ys, v, gi, ng)
+            return float(np.sum((ys - x[gi]) ** 2 / v))
+
+        if chi2(0.0) <= dof:
+            continue
+        lo, hi = 0.0, 1.0
+        while chi2(hi) > dof and hi < 1e4:
+            hi *= 4.0
+        for _ in range(iters):
+            mid = 0.5 * (lo + hi)
+            lo, hi = (mid, hi) if chi2(mid) > dof else (lo, mid)
+        eta[k] = np.sqrt(0.5 * (lo + hi))
+    return eta
+
+
+@dataclass
+class MergedRB:
+    I: np.ndarray        # (n_hkl,) merged intensity
+    sigI: np.ndarray     # (n_hkl,)
+    n_obs: np.ndarray    # (n_hkl,) observations merged
+    eta: np.ndarray      # (n_shells,) relative scale error per shell
+    shell_edges: np.ndarray  # (n_shells + 1,) in 1/d^2
+
+
+def merge(
+    obs: dict[str, Tensor],
+    n_hkl: int,
+    x_init: np.ndarray,
+    n_iter: int = 3,
+    n_shells: int = 10,
+    estimate_scale_error: bool = True,
+    device: str = "cpu",
+    chunk: int = 65536,
+) -> MergedRB:
+    """Iterate weights, eta and the GLS merge from the model's own E[I_h].
+
+    `obs` holds per-observation tensors: counts, mask, profile (N, P) and background,
+    scale, d, asu_id (N,), and optionally `Vp` (N,), the profile term in J units,
+    taken once by `collect_observations`.
+    """
+    if n_iter < 1:
+        raise ValueError("n_iter must be at least 1")
+    g = obs["asu_id"].cpu().numpy().astype(np.int64)
+    inv_d2 = 1.0 / np.square(obs["d"].cpu().numpy().astype(np.float64))
+    edges = np.quantile(inv_d2, np.linspace(0, 1, n_shells + 1))
+    shell = np.clip(np.searchsorted(edges, inv_d2, side="right") - 1, 0, n_shells - 1)
+    x = np.asarray(x_init, dtype=np.float64).copy()
+    Vp = obs.get("Vp")
+    eta = np.zeros(n_shells)
+    for it in range(n_iter):
+        ys, vs = [], []
+        for a in range(0, len(g), chunk):
+            sl = slice(a, a + chunk)
+            r = fit_observations(
+                obs["counts"][sl].to(device), obs["mask"][sl].to(device), obs["profile"][sl].to(device),
+                obs["background"][sl].to(device), obs["scale"][sl].to(device),
+                torch.as_tensor(x[g[sl]], dtype=torch.float32, device=device),
+            )
+            vstat = r["v_stat"]
+            if Vp is not None:
+                vstat = vstat + Vp[sl].to(device) / obs["scale"][sl].to(device).clamp_min(EPS).pow(2)
+            ys.append(r["y"].double().cpu().numpy())
+            vs.append(vstat.double().cpu().numpy())
+        y, v_stat = np.concatenate(ys), np.concatenate(vs)
+        if estimate_scale_error:
+            eta = estimate_eta(y, v_stat, g, n_hkl, shell, n_shells)
+        v = v_stat + (eta[shell] ** 2) * np.maximum(x[g], 0.0) ** 2
+        x_new, wsum = _gls(y, v, g, n_hkl)
+        seen = wsum > 0
+        x[seen] = x_new[seen]
+        logger.info("merged rb pass %d: eta per shell %s", it + 1, np.round(eta, 3).tolist())
+    n_obs = np.bincount(g, minlength=n_hkl)
+    sig = np.where(wsum > 0, 1.0 / np.sqrt(np.maximum(wsum, 1e-300)), 0.0)
+    return MergedRB(I=x, sigI=sig, n_obs=n_obs, eta=eta, shell_edges=edges)
+
+
+@torch.no_grad()
+def collect_observations(integrator, loader, device) -> tuple[dict[str, Tensor], np.ndarray]:
+    """Per-observation counts, mask, mean profile, background, scale, d, asu_id and Vp.
+
+    Runs the trained model over `loader` in eval mode. Vp, the profile term, is taken
+    at the model's own E[I_h] weights (`integrator.get_merged_qi()` after
+    `finalize_merge`), once, because the profile samples are not kept.
+    """
+    integrator.eval()
+    qi = integrator.get_merged_qi()
+    x_model = (qi.concentration / qi.rate.clamp_min(1e-12)).detach().cpu().double().numpy()
+    keep = {k: [] for k in ("counts", "mask", "profile", "background", "scale", "d", "asu_id", "Vp")}
+    for batch in loader:
+        counts, shoebox, mask, metadata = batch
+        counts, shoebox, mask = counts.to(device), shoebox.to(device), mask.to(device)
+        metadata = {k: (v.to(device) if torch.is_tensor(v) else v) for k, v in metadata.items()}
+        out = integrator(counts, shoebox, mask, metadata)
+        b = counts.shape[0]
+        profile_mean, _, zp = integrator._profile_terms(out["qp"], b, device)
+        bg = out["qbg"].mean.reshape(-1)
+        scale = out["scale"].reshape(-1)
+        asu = metadata["asu_id"].long().reshape(-1)
+        m = mask.reshape(b, -1)
+        c = counts.reshape(b, -1)
+        p = profile_mean.reshape(b, -1)
+        samples = zp.permute(1, 0, 2) if zp is not None and zp.dim() == 3 else None
+        x_obs = torch.as_tensor(x_model[asu.cpu().numpy()], dtype=torch.float32, device=device)
+        r = fit_observations(c, m, p, bg, scale, x_obs, profile_samples=samples)
+        for k, v in (("counts", c), ("mask", m), ("profile", p), ("background", bg), ("scale", scale),
+                     ("d", metadata["d"].reshape(-1)), ("asu_id", asu), ("Vp", r["Vp"])):
+            keep[k].append(v.detach().float().cpu() if k != "asu_id" else v.detach().cpu())
+    obs = {k: torch.cat(v) for k, v in keep.items()}
+    return obs, x_model
+
+
+def french_wilson(hkl: np.ndarray, I: np.ndarray, sigI: np.ndarray, cell, spacegroup):
+    """F, SigF (and FW-I, FW-SigI) by French-Wilson, each row its own reflection."""
+    import reciprocalspaceship as rs
+
+    ds = rs.DataSet({"H": hkl[:, 0], "K": hkl[:, 1], "L": hkl[:, 2],
+                     "I": I.astype(np.float64), "SIGI": sigI.astype(np.float64)},
+                    cell=cell, spacegroup=spacegroup).set_index(["H", "K", "L"])
+    ds["I"] = ds["I"].astype("Intensity")
+    ds["SIGI"] = ds["SIGI"].astype("Stddev")
+    out = rs.algorithms.scale_merged_intensities(
+        ds, "I", "SIGI", output_columns=("FW-I", "FW-SIGI", "FW-F", "FW-SIGF"), dropna=False)
+    return out["FW-F"].to_numpy(np.float64), out["FW-SIGF"].to_numpy(np.float64)

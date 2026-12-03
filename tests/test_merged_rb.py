@@ -1,0 +1,103 @@
+"""The merged rb export on shoeboxes simulated from known I_h, s_i, p and b.
+
+Checks the theory in `integrator.cli.utils.merged_rb`: the merge is unbiased at the
+weak and the bright end, sigma is calibrated (the spread of z = (I - I_true) / sigma is
+1), the relative scale error eta is recovered when the merge is handed a scale with a
+known multiplicative error, and the joint (J, b) fit does not inherit an error in the
+model's background.
+"""
+
+import numpy as np
+import pytest
+import torch
+
+from integrator.cli.utils.merged_rb import estimate_eta, fit_observations, merge
+
+SIDE = 15
+P = SIDE * SIDE
+
+
+def _simulate(n_hkl=500, n_obs=6, scale_noise=0.0, seed=0):
+    g = np.random.default_rng(seed)
+    I = g.exponential(150.0, n_hkl)  # Wilson-like: many weak, some bright
+    yy, xx = np.meshgrid(np.arange(SIDE), np.arange(SIDE), indexing="ij")
+    prof = np.exp(-((yy - 7) ** 2 + (xx - 7) ** 2) / (2 * 1.6**2)).ravel()
+    prof /= prof.sum()
+    asu = np.repeat(np.arange(n_hkl), n_obs)
+    N = len(asu)
+    s_true = np.exp(g.normal(0.0, 0.4, N))
+    b = g.uniform(5.0, 20.0, N)
+    rate = s_true[:, None] * I[asu][:, None] * prof[None, :] + b[:, None]
+    counts = g.poisson(rate).astype(np.float32)
+    s_model = s_true * np.exp(g.normal(0.0, scale_noise, N)) if scale_noise else s_true
+    d = np.repeat(g.uniform(1.6, 6.0, n_hkl), n_obs)
+    obs = {
+        "counts": torch.as_tensor(counts),
+        "mask": torch.ones(N, P),
+        "profile": torch.as_tensor(np.tile(prof, (N, 1)), dtype=torch.float32),
+        # the model's background, 10% high, as a gate that leaves signal in it would be;
+        # it enters only the weights, the fit estimates b itself
+        "background": torch.as_tensor(b * 1.1, dtype=torch.float32),
+        "scale": torch.as_tensor(s_model, dtype=torch.float32),
+        "d": torch.as_tensor(d, dtype=torch.float32),
+        "asu_id": torch.as_tensor(asu),
+    }
+    return obs, I
+
+
+def _bins(I_true):
+    return [(I_true < 30), (I_true >= 30) & (I_true < 150), (I_true >= 150)]
+
+
+def test_unbiased_and_calibrated_with_a_known_scale():
+    obs, I = _simulate()
+    # start from a biased model intensity, as the gate-mass E[I_h] is
+    res = merge(obs, len(I), x_init=0.3 * I, n_iter=4, n_shells=4)
+    z = (res.I - I) / res.sigI
+    assert 0.9 < z.std() < 1.1
+    for b in _bins(I):
+        # bias within a fifth of a sigma in every brightness bin
+        assert abs(np.mean(res.I[b] - I[b])) < 0.2 * np.mean(res.sigI[b])
+    assert np.all(res.eta < 0.05)
+
+
+def test_the_scale_error_is_recovered_and_charged():
+    obs, I = _simulate(scale_noise=0.2, seed=1)
+    res = merge(obs, len(I), x_init=I.copy(), n_iter=4, n_shells=4)
+    bright = res.shell_edges is not None
+    assert bright
+    assert np.all(np.abs(res.eta - 0.2) < 0.06), res.eta
+    z = (res.I - I) / res.sigI
+    assert 0.85 < z.std() < 1.2
+    # without the scale term the bright reflections' sigma is far too small
+    off = merge(obs, len(I), x_init=I.copy(), n_iter=4, n_shells=4, estimate_scale_error=False)
+    zb = ((off.I - I) / off.sigI)[I > 300]
+    assert zb.std() > 2.0
+
+
+def test_the_joint_fit_does_not_inherit_the_model_background():
+    obs, I = _simulate(n_hkl=300, seed=3)
+    x = torch.as_tensor(I[obs["asu_id"].numpy()], dtype=torch.float32)
+    lo = fit_observations(obs["counts"], obs["mask"], obs["profile"], obs["background"], obs["scale"], x)
+    hi = fit_observations(obs["counts"], obs["mask"], obs["profile"], obs["background"] * 1.5,
+                          obs["scale"], x)
+    # a 50% wrong background changes only the weights, so J moves by a small fraction of sigma
+    shift = (lo["J"] - hi["J"]).abs() / lo["V"].sqrt()
+    assert float(shift.median()) < 0.1
+
+
+def test_eta_is_zero_when_the_statistics_explain_the_scatter():
+    g = np.random.default_rng(4)
+    x = np.repeat(g.exponential(100, 400), 5)
+    v = np.full_like(x, 25.0)
+    y = x + g.normal(0, 5.0, len(x))
+    grp = np.repeat(np.arange(400), 5)
+    eta = estimate_eta(y, v, grp, 400, np.zeros(len(x), dtype=int), 1)
+    assert eta[0] < 0.02
+
+
+@pytest.mark.parametrize("n_iter", [0])
+def test_at_least_one_pass(n_iter):
+    obs, I = _simulate(n_hkl=20)
+    with pytest.raises(ValueError):
+        merge(obs, len(I), x_init=I, n_iter=n_iter)
