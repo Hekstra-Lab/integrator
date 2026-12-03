@@ -924,6 +924,11 @@ class IntegratorCfg:
     atom_lr_occ: float = 0.05
     atom_lr_solvent: float = 0.01
     atom_accumulate_batches: int = 0
+    # `svae_pixel_refinement`: a trained svae_merging checkpoint whose network
+    # (encoders, profile, gate, scale, loss parameters) is loaded and frozen, so only
+    # the atoms and the sigma_A/k shell parameters train. For separating the atom
+    # update from co-training. None: everything trains.
+    atoms_only_from: str | None = None
 
     def __post_init__(self):
         if self.data_dim not in ("2d", "3d"):

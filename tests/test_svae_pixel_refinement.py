@@ -122,3 +122,21 @@ def test_an_atom_step_keeps_the_mean_b(tmp_path):
     m._acc_batches = 1
     m._atom_step(1)
     assert float(m.model_atoms.b_iso.mean()) == pytest.approx(b0, abs=1e-3)
+
+
+def test_atoms_only_from_loads_and_freezes_the_network(tmp_path):
+    parent = construct_integrator(_cfg(tmp_path, name="svae_merging"))
+    with torch.no_grad():
+        for p in parent.parameters():
+            p.add_(0.01)
+    ckpt = tmp_path / "parent.ckpt"
+    torch.save({"state_dict": parent.state_dict()}, ckpt)
+    m = construct_integrator(_pix_cfg(tmp_path, "latent", atoms_only_from=str(ckpt)))
+    sd_p = parent.state_dict()
+    for k, v in m.state_dict().items():
+        if k in sd_p and sd_p[k].shape == v.shape and not k.startswith(("model_atoms.", "restraints.")):
+            assert torch.equal(v, sd_p[k]), k
+    trainable = {n for n, p in m.named_parameters() if p.requires_grad and not n.startswith("model_atoms.")}
+    assert trainable == {"log_d2", "log_sigma"}
+    in_opt = [p for g in m._build_optimizer().param_groups for p in g["params"]]
+    assert {id(p) for p in in_opt} == {id(m.log_d2), id(m.log_sigma)}

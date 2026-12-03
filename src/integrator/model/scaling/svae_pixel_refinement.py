@@ -145,7 +145,28 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         self._batch_metadata: dict | None = None
         self._last_batch_size = 1
         self.register_buffer("x_start", self.model_atoms.x.detach().clone())
+        self._grad_log: list[dict] = []
+        self.atoms_only = cfg.atoms_only_from is not None
+        if self.atoms_only:
+            self._load_and_freeze_network(cfg.atoms_only_from)
         self.atom_history: list[dict] = []
+
+    def _load_and_freeze_network(self, path: str) -> None:
+        """Load a parent checkpoint's network and freeze it; the shell parameters stay trainable."""
+        sd = torch.load(path, map_location="cpu", weights_only=False)["state_dict"]
+        own = self.state_dict()
+        keep = {k: v for k, v in sd.items() if k in own and own[k].shape == v.shape}
+        res = self.load_state_dict(keep, strict=False)
+        mine = ("model_atoms.", "restraints.", "log_d2", "log_sigma", "log_k", "x_start", "row_", "_initialised")
+        missing = [k for k in res.missing_keys if not k.startswith(mine)]
+        if missing:
+            raise RuntimeError(f"atoms_only_from: checkpoint lacks network weights {missing[:8]}")
+        shell = {id(p) for p in (self.log_d2, self.log_sigma, self.log_k) if p.requires_grad}
+        atom = {id(p) for p in self.model_atoms.parameters()}
+        for p in self.parameters():
+            if id(p) not in shell and id(p) not in atom:
+                p.requires_grad_(False)
+        logger.info("atoms_only_from %s: loaded %d tensors, network frozen", path, len(keep))
 
     # ------------------------------------------------------------------
     # optimiser: the network's Adam without the atoms
@@ -154,7 +175,8 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
         opt = super()._build_optimizer()
         atom = {id(p) for p in self.model_atoms.parameters()}
         for g in opt.param_groups:
-            g["params"] = [p for p in g["params"] if id(p) not in atom]
+            g["params"] = [p for p in g["params"] if id(p) not in atom and p.requires_grad]
+        opt.param_groups = [g for g in opt.param_groups if g["params"]]
         return opt
 
     # ------------------------------------------------------------------
@@ -345,11 +367,18 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
             b = self.model_atoms.b_iso
             e = e + self.w_geometry * self.restraints.b_similarity(b, self.b_similarity_esd)
             e.backward()
-        for p in params:
-            acc = getattr(p, "_acc", None)
-            data = acc * scale if acc is not None else torch.zeros_like(p)
-            p.grad = data + (p.grad if p.grad is not None else 0.0)
-            p._acc = None
+        norms = {}
+        for name, ps in self._atom_groups.items():
+            for p in ps:
+                acc = getattr(p, "_acc", None)
+                data = acc * scale if acc is not None else torch.zeros_like(p)
+                restr = p.grad if p.grad is not None else torch.zeros_like(p)
+                if name in ("xyz", "b"):
+                    norms[f"grad_{name}_data"] = float(data.norm())
+                    norms[f"grad_{name}_restraint"] = float(restr.norm())
+                p.grad = data + restr
+                p._acc = None
+        self._grad_log.append(norms)
         self._atom_opt.step()
         self._atom_opt.zero_grad(set_to_none=True)
         # The mean atomic B is a gauge direction: D_s (latent) or k_s (direct) per shell
@@ -376,6 +405,11 @@ class SVAEPixelRefinementIntegrator(SVAEMergingIntegrator):
             row["d_lowres"] = float(self.log_d2.exp()[0].sqrt())  # D of the lowest shell, |F_c| -> sqrt(I) units
         if m.refine_solvent:
             row["k_sol"] = float(torch.nn.functional.softplus(m.asf.raw_k_sol))
+        if self._grad_log:
+            for k in self._grad_log[0]:
+                row[k] = float(np.mean([g[k] for g in self._grad_log if k in g]))
+            row["atom_steps"] = len(self._grad_log)
+            self._grad_log = []
         rz = self.restraints.rmsz(m.x.detach())
         row.update({f"rmsz_{k}": v for k, v in rz.items()})
         self.atom_history.append(row)
