@@ -419,6 +419,54 @@ def mlf_nll(f_obs: Tensor, sig_f: Tensor, f_calc: Tensor, d: Tensor, sigma: Tens
 # ----------------------------------------------------------------------------
 
 
+_GL_CACHE: dict = {}
+
+
+def intensity_marginal_nll(y: Tensor, sig: Tensor, f_calc: Tensor, d: Tensor, sigma: Tensor,
+                           eps: Tensor, centric: Tensor, n_nodes: int = 48, width: float = 8.0) -> Tensor:
+    """-log int p_sigmaA(I | |F_c|) N(y; I, sig^2) dI per reflection (Rice x Gaussian, intensities).
+
+    p_sigmaA is the moment-matched Gamma of the sigma_A model (mean D^2|F_c|^2 + eps Sigma;
+    variance (eps Sigma)^2 + 2 D^2 |F_c|^2 eps Sigma, doubled for centrics), the same prior
+    svae_pixel_refinement uses. The integral is Gauss-Legendre over the posterior's bulk,
+    located by the Gaussian product of the prior's moments with the measurement and taken
+    to +-`width` of its sd, clamped at I = 0. y may be negative.
+    """
+    key = (n_nodes, y.device, y.dtype)
+    if key not in _GL_CACHE:
+        x, w = np.polynomial.legendre.leggauss(n_nodes)
+        _GL_CACHE[key] = (torch.as_tensor(x, dtype=y.dtype, device=y.device),
+                          torch.as_tensor(w, dtype=y.dtype, device=y.device))
+    gx, gw = _GL_CACHE[key]
+    a2 = d**2 * f_calc**2
+    es = eps * sigma
+    mean = a2 + es
+    var = es**2 + 2.0 * a2 * es
+    var = torch.where(centric, 2.0 * var, var).clamp_min(1e-12)
+    k = (mean**2 / var).clamp_min(1e-3)
+    r = mean / var
+    with torch.no_grad():
+        s2 = 1.0 / (1.0 / var + 1.0 / sig**2)
+        m = s2 * (mean / var + y / sig**2)
+        sd = s2.sqrt()
+        lo = (m - width * sd).clamp_min(0.0)
+        hi = torch.maximum(m + width * sd, lo + 1e-6)
+        half = 0.5 * (hi - lo)
+        nodes = (lo + half)[:, None] + half[:, None] * gx[None, :]
+        log_w = torch.log(half)[:, None] + torch.log(gw)[None, :]
+    log_prior = (k * torch.log(r) - torch.lgamma(k))[:, None] + (k[:, None] - 1.0) * torch.log(nodes) \
+        - r[:, None] * nodes
+    log_lik = -0.5 * ((y[:, None] - nodes) / sig[:, None]) ** 2 - torch.log(sig)[:, None] - 0.5 * math.log(2 * math.pi)
+    return -torch.logsumexp(log_w + log_prior + log_lik, dim=1)
+
+
+def data_nll(data: "MergedAmplitudes", f_calc: Tensor, d: Tensor, sigma: Tensor) -> Tensor:
+    """The per-reflection target for `data.target`: MLF on amplitudes or the intensity marginal."""
+    if data.target == "intensity":
+        return intensity_marginal_nll(data.f_obs, data.sig_f, f_calc, d, sigma, data.eps, data.centric)
+    return mlf_nll(data.f_obs, data.sig_f, f_calc, d, sigma, data.eps, data.centric)
+
+
 @dataclass
 class MergedAmplitudes:
     """Merged data on the atoms' reflection list: rows of `AtomicStructureFactors`."""
@@ -431,6 +479,9 @@ class MergedAmplitudes:
     centric: Tensor    # (n,) bool
     shell: Tensor      # (n,) long, equal-count shells in 1/d^2
     n_shells: int
+    # "amplitude": f_obs, sig_f are French-Wilson F and SigF (MLF). "intensity": they are
+    # the merged I and SigI, and the target is `intensity_marginal_nll`.
+    target: str = "amplitude"
 
     def to(self, device) -> "MergedAmplitudes":
         for k, v in vars(self).items():
@@ -440,7 +491,7 @@ class MergedAmplitudes:
 
     @classmethod
     def from_arrays(cls, atoms: AtomicStructureFactors, hkl: np.ndarray, f: np.ndarray, sig_f: np.ndarray,
-                    free: np.ndarray, spacegroup, n_shells: int = 10) -> "MergedAmplitudes":
+                    free: np.ndarray, spacegroup, n_shells: int = 10, target: str = "amplitude") -> "MergedAmplitudes":
         import reciprocalspaceship as rs
 
         h = torch.as_tensor(hkl, dtype=torch.long)
@@ -454,7 +505,7 @@ class MergedAmplitudes:
         shell = np.clip(np.searchsorted(edges, inv_d2, side="right") - 1, 0, n_shells - 1)
         t = lambda v, dt=torch.float32: torch.as_tensor(np.asarray(v), dtype=dt)  # noqa: E731
         return cls(rows=rows, f_obs=t(f), sig_f=t(sig_f), free=t(free, torch.bool), eps=t(eps),
-                   centric=t(centric, torch.bool), shell=t(shell, torch.long), n_shells=n_shells)
+                   centric=t(centric, torch.bool), shell=t(shell, torch.long), n_shells=n_shells, target=target)
 
 
 def fit_sigma_a(data: MergedAmplitudes, f_calc: Tensor, select: Tensor, iters: int = 200) -> tuple[Tensor, Tensor]:
@@ -462,10 +513,19 @@ def fit_sigma_a(data: MergedAmplitudes, f_calc: Tensor, select: Tensor, iters: i
     fc = f_calc.detach()
     s = data.shell
     # moment start: D from <F_o F_c>/<F_c^2>, Sigma from the residual power
-    num = torch.zeros(data.n_shells, device=fc.device).index_add_(0, s[select], (data.f_obs * fc)[select])
-    den = torch.zeros(data.n_shells, device=fc.device).index_add_(0, s[select], (fc**2)[select]).clamp_min(1e-12)
-    d0 = (num / den).clamp_min(1e-6)
-    res = torch.zeros(data.n_shells, device=fc.device).index_add_(0, s[select], ((data.f_obs - d0[s] * fc) ** 2 / data.eps)[select])
+    if data.target == "intensity":
+        # D^2 from <y F_c^2>/<F_c^4>, Sigma from the mean absolute residual
+        num = torch.zeros(data.n_shells, device=fc.device).index_add_(0, s[select], (data.f_obs * fc**2)[select])
+        den = torch.zeros(data.n_shells, device=fc.device).index_add_(0, s[select], (fc**4)[select]).clamp_min(1e-12)
+        d0 = (num / den).clamp_min(1e-12).sqrt()
+        res = torch.zeros(data.n_shells, device=fc.device).index_add_(
+            0, s[select], ((data.f_obs - d0[s] ** 2 * fc**2).abs() / data.eps)[select])
+    else:
+        num = torch.zeros(data.n_shells, device=fc.device).index_add_(0, s[select], (data.f_obs * fc)[select])
+        den = torch.zeros(data.n_shells, device=fc.device).index_add_(0, s[select], (fc**2)[select]).clamp_min(1e-12)
+        d0 = (num / den).clamp_min(1e-6)
+        res = torch.zeros(data.n_shells, device=fc.device).index_add_(
+            0, s[select], ((data.f_obs - d0[s] * fc) ** 2 / data.eps)[select])
     cnt = torch.bincount(s[select], minlength=data.n_shells).clamp_min(1)
     log_d = torch.log(d0).clone().requires_grad_(True)
     log_s = torch.log((res / cnt).clamp_min(1e-6)).clone().requires_grad_(True)
@@ -473,7 +533,7 @@ def fit_sigma_a(data: MergedAmplitudes, f_calc: Tensor, select: Tensor, iters: i
 
     def closure():
         opt.zero_grad()
-        nll = mlf_nll(data.f_obs, data.sig_f, fc, log_d.exp()[s], log_s.exp()[s], data.eps, data.centric)
+        nll = data_nll(data, fc, log_d.exp()[s], log_s.exp()[s])
         loss = nll[select].sum()
         loss.backward()
         return loss
@@ -506,7 +566,7 @@ def _lbfgs_step(block, all_params, atoms, data, work, d_s, sig_s, restraints, cf
         for p in all_params:
             p.grad = None
         f = atoms.f_sq().clamp_min(1e-12).sqrt()[data.rows]
-        nll = mlf_nll(data.f_obs, data.sig_f, f, d_s[data.shell], sig_s[data.shell], data.eps, data.centric)
+        nll = data_nll(data, f, d_s[data.shell], sig_s[data.shell])
         loss = nll[work].sum()
         if restraints is not None and cfg.w_geometry > 0:
             loss = loss + cfg.w_geometry * sum(restraints.energy(pos_of()).values())
@@ -556,11 +616,13 @@ def refine_atoms(atoms: AtomicStructureFactors | RefinableModel, data: MergedAmp
             d_s, sig_s = fit_sigma_a(data, f, data.free)
             # R after a least-squares scale per shell (fitted on the working set), the
             # resolution falloff being carried by D rather than by an overall B
-            num = torch.zeros(data.n_shells, device=f.device).index_add_(0, data.shell[work], (data.f_obs * f)[work])
-            den = torch.zeros(data.n_shells, device=f.device).index_add_(0, data.shell[work], (f * f)[work])
+            # on intensities the comparison is with |F_c|^2 (R on I, not on F)
+            fm = f * f if data.target == "intensity" else f
+            num = torch.zeros(data.n_shells, device=f.device).index_add_(0, data.shell[work], (data.f_obs * fm)[work])
+            den = torch.zeros(data.n_shells, device=f.device).index_add_(0, data.shell[work], (fm * fm)[work])
             k = (num / den.clamp_min(1e-12))[data.shell]
-            r = lambda m: float((data.f_obs[m] - k[m] * f[m]).abs().sum() / data.f_obs[m].sum())  # noqa: E731
-            nll = mlf_nll(data.f_obs, data.sig_f, f, d_s[data.shell], sig_s[data.shell], data.eps, data.centric)
+            r = lambda m: float((data.f_obs[m] - k[m] * fm[m]).abs().sum() / data.f_obs[m].abs().sum())  # noqa: E731
+            nll = data_nll(data, f, d_s[data.shell], sig_s[data.shell])
         row = {"cycle": cycle + 1, "r_work": r(work), "r_free": r(data.free),
                "nll_free_per_refl": float(nll[data.free].mean()), "mean_b": float(b_of().mean())}
         if isinstance(atoms, RefinableModel):

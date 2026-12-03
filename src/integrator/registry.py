@@ -96,6 +96,9 @@ from integrator.model.scaling.svae_merging_refinement import (
 from integrator.model.scaling.svae_pixel_refinement import (
     SVAEPixelRefinementIntegrator,
 )
+from integrator.model.scaling.svae_pixel_collapsed_refinement import (
+    SVAEPixelCollapsedRefinementIntegrator,
+)
 
 REGISTRY = {
     "encoders": {
@@ -145,6 +148,9 @@ REGISTRY = {
         # svae_merging whose working reflections take their intensity from atoms
         # refined on the pixels: sigma_A prior (`latent`) or |F_c|^2 (`direct`)
         "svae_pixel_refinement": SVAEPixelRefinementIntegrator,
+        # the atom step collapsed onto per-reflection likelihoods and solved at epoch
+        # ends (D/Sigma by the free-set marginal, atoms by L-BFGS); network without feedback
+        "svae_pixel_collapsed_refinement": SVAEPixelCollapsedRefinementIntegrator,
         "hierarchical_scaling": HierarchicalScalingIntegrator,
         "conjugate": ConjugateIntegrator,
         # the merging branch's variant, a different model that also

@@ -137,8 +137,9 @@ def run_own_arms(a, m, hkl, monlib, restraints, truth, out) -> list[dict]:
                                refine_occupancy="occ" in feats, refine_solvent="solvent" in feats,
                                work_dir=out / f"arm_{arm}", bulk_solvent=True, solvent_units="e_per_A3",
                                k_sol_init=0.40, B_sol_init=120.0)
-        data = MergedAmplitudes.from_arrays(model.asf, hkl, m["F"].to_numpy(float), m["SIGF"].to_numpy(float),
-                                            m["R-free-flags"].to_numpy() == 1, m.spacegroup)
+        cols = ("I", "SIGI") if a.target == "intensity" else ("F", "SIGF")
+        data = MergedAmplitudes.from_arrays(model.asf, hkl, m[cols[0]].to_numpy(float), m[cols[1]].to_numpy(float),
+                                            m["R-free-flags"].to_numpy() == 1, m.spacegroup, target=a.target)
         cfg = RefineConfig(macro_cycles=a.macro_cycles, w_geometry=1.0, w_adp=1.0, alternate=a.alternate)
         hist = refine_atoms(model, data, restraints, cfg)
         pdb = out / f"own_{arm}.pdb"
@@ -208,6 +209,8 @@ def main() -> None:
     ap.add_argument("--own-arms", default=None,
                     help="engine own: RefinableModel arms instead of --own-weights, comma list of '+'-joined "
                          "subsets of occ, h, solvent; 'base' refines positions and B only")
+    ap.add_argument("--target", choices=("amplitude", "intensity"), default="amplitude",
+                    help="engine own, --own-arms: MLF on French-Wilson F, or the intensity marginal on I/SIGI")
     ap.add_argument("--alternate", action="store_true",
                     help="engine own: one L-BFGS per block (positions, B, occupancy, solvent) in turn")
     ap.add_argument("--reset-b", type=float, default=None, help="set every start B to this value")

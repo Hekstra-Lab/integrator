@@ -142,3 +142,23 @@ def test_conformer_occupancies_sum_to_one_and_hydrogens_ride(monlib_dir, tmp_pat
     before = m.h_offset.clone()
     m.replace_hydrogens()
     assert torch.allclose(before, m.h_offset, atol=1e-4)
+
+
+@pytest.mark.parametrize("y,sig,fc,centric", [(50.0, 5.0, 7.0, False), (-3.0, 4.0, 2.0, False),
+                                              (400.0, 15.0, 20.0, True), (5.0, 20.0, 3.0, False)])
+def test_intensity_marginal_matches_numerical_integration(y, sig, fc, centric):
+    from scipy import integrate, stats
+
+    from integrator.model.scaling.atom_refinement import intensity_marginal_nll
+
+    d, sigma, eps = 0.9, 6.0, 1.0
+    a2, es = d**2 * fc**2, eps * sigma
+    mean = a2 + es
+    var = es**2 + 2 * a2 * es
+    var = 2 * var if centric else var
+    k, r = mean**2 / var, mean / var
+    f = lambda i: stats.gamma.pdf(i, k, scale=1 / r) * stats.norm.pdf(y, i, sig)  # noqa: E731
+    ref = -math.log(integrate.quad(f, 0, mean + 60 * math.sqrt(var) + abs(y) + 60 * sig, limit=500, points=[max(y, 0.0)])[0])
+    got = intensity_marginal_nll(_t([y]), _t([sig]), _t([fc]), _t([d]), _t([sigma]), _t([eps]),
+                                 torch.tensor([centric]))
+    assert float(got) == pytest.approx(ref, abs=2e-3)
