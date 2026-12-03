@@ -52,3 +52,26 @@ def test_a_training_step_leaves_the_atoms(tmp_path):
     assert calls["n"] == 0
     assert torch.equal(m.model_atoms.x.detach(), x0)
     assert m.model_atoms.x.grad is None
+
+
+def test_the_data_module_is_found_without_a_trainer_datamodule(tmp_path):
+    m = construct_integrator(_cfg(tmp_path))
+
+    class _T:
+        datamodule = None
+
+    object.__setattr__(m, "_pix_trainer", _T())
+    cls = m.__class__
+    saved = cls.__dict__.get("trainer")
+    cls.trainer = property(lambda self: getattr(self, "_pix_trainer"))
+    try:
+        with pytest.raises(RuntimeError):
+            m._dm()
+        sentinel = object()
+        m.attach_data_module(sentinel)
+        assert m._dm() is sentinel
+    finally:
+        if saved is None:
+            del cls.trainer
+        else:
+            cls.trainer = saved

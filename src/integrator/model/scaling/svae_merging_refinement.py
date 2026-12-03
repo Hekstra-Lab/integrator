@@ -132,6 +132,17 @@ class SVAEMergingRefinementIntegrator(SVAEMergingIntegrator):
         self.atom_history += hist
         return hist
 
+    def attach_data_module(self, dm) -> None:
+        """The data module, for the epoch-end full-dataset pass (train.py calls this before fit)."""
+        object.__setattr__(self, "_data_module", dm)
+
+    def _dm(self):
+        dm = getattr(self.trainer, "datamodule", None) or getattr(self, "_data_module", None)
+        if dm is None:
+            raise RuntimeError("the epoch-end atom step needs the data module: train.py attaches it "
+                               "with attach_data_module(); no datamodule is registered on the trainer")
+        return dm
+
     def on_train_epoch_end(self) -> None:
         super().on_train_epoch_end()
         trainer = getattr(self, "_trainer", None)
@@ -142,7 +153,7 @@ class SVAEMergingRefinementIntegrator(SVAEMergingIntegrator):
         due = self.atom_refine_every > 0 and epoch % self.atom_refine_every == 0
         if not (due or last):
             return
-        dm = trainer.datamodule
+        dm = self._dm()
         loader = dm.predict_dataloader(grouped=True)
         hist = self.refine_atoms_now(loader, dm.data_dir)
         for k in ("r_work", "r_free", "nll_free_per_refl", "mean_b"):

@@ -124,6 +124,17 @@ class SVAEPixelCollapsedRefinementIntegrator(SVAEPixelRefinementIntegrator):
             self._fsq_epoch = self.model_atoms.f_sq().detach()
         return hist
 
+    def attach_data_module(self, dm) -> None:
+        """The data module, for the epoch-end full-dataset pass (train.py calls this before fit)."""
+        object.__setattr__(self, "_data_module", dm)
+
+    def _dm(self):
+        dm = getattr(self.trainer, "datamodule", None) or getattr(self, "_data_module", None)
+        if dm is None:
+            raise RuntimeError("the epoch-end atom step needs the data module: train.py attaches it "
+                               "with attach_data_module(); no datamodule is registered on the trainer")
+        return dm
+
     def on_train_epoch_end(self) -> None:
         SVAEMergingIntegrator.on_train_epoch_end(self)
         trainer = getattr(self, "_trainer", None)
@@ -134,7 +145,7 @@ class SVAEPixelCollapsedRefinementIntegrator(SVAEPixelRefinementIntegrator):
         due = epoch >= self.atom_start_epoch and (epoch - self.atom_start_epoch) % self.atom_refine_every == 0
         if not (due or last):
             return
-        dm = trainer.datamodule
+        dm = self._dm()
         hist = self.refine_atoms_now(dm.predict_dataloader(grouped=True), dm.data_dir)
         m = self.model_atoms
         row = {"epoch": epoch, **{k: v for k, v in hist[-1].items() if k != "cycle"},

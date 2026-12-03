@@ -567,6 +567,11 @@ def main():
         logger=pl_logger if is_wandb else False,
     )
 
+    # an integrator that runs a full-dataset pass during training (the epoch-end atom
+    # step of the refinement classes) needs the data module, which fit() is not given
+    if hasattr(integrator, "attach_data_module"):
+        integrator.attach_data_module(data_loader)
+
     trainer.fit(
         integrator,
         train_dataloaders=data_loader.train_dataloader(),
