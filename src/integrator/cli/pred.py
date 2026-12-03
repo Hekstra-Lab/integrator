@@ -487,6 +487,8 @@ def main():
                     "svae_difference_merging",
                     "svae_merging_refinement",
                     "svae_pixel_refinement",
+                    "svae_pixel_collapsed_refinement",
+                    "svae_pixel_scale_feedback",
                     "hierarchical_svae",
                 }
                 if config["integrator"]["name"] in merging_models:
