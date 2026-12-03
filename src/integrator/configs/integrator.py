@@ -891,6 +891,18 @@ class IntegratorCfg:
     # atoms; `drop` zeros the ANISOU matrices at build time so it does. `keep`
     # is SFcalculator's own behaviour.
     atom_anisou: str = "keep"
+    # `svae_merging_refinement` only (and `AtomicStructureFactors`). The solvent unit
+    # and falloff (see AtomicStructureFactors); defaults reproduce svae_refinement.
+    solvent_units: str = "grid"
+    solvent_falloff: str = "debye_waller"
+    # `svae_merging_refinement`: the atoms are refined against the merged rb estimate
+    # every `atom_refine_every` epochs (0: never during training) and after the last
+    # epoch, by `atom_refinement.refine_atoms` with restraints from the monomer library
+    # in `chem_data` (a phenix chem_data directory), weight `atom_restraint_weight`.
+    atom_refine_every: int = 0
+    atom_refine_macro_cycles: int = 5
+    atom_restraint_weight: float = 1.0
+    chem_data: str | None = None
 
     def __post_init__(self):
         if self.data_dim not in ("2d", "3d"):

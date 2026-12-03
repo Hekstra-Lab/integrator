@@ -56,30 +56,12 @@ def prepare_mtz(mtz: str, flags: str, dmin: float, out: Path) -> Path:
     return out
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--mtz", required=True)
-    ap.add_argument("--flags", required=True)
-    ap.add_argument("--start", required=True)
-    ap.add_argument("--truth", required=True)
-    ap.add_argument("--phenix", help="phenix's refined model on the same MTZ, scored beside")
-    ap.add_argument("--dmin", type=float, default=1.70)
-    ap.add_argument("--macro-cycles", type=int, default=5)
-    ap.add_argument("--out-dir", required=True)
-    a = ap.parse_args()
-
+def run_torchref(a, mtz: Path, truth: dict, out: Path) -> list[dict]:
     from torchref import LBFGSRefinement
     from torchref.refinement.base_refinement import DEFAULT_GROUP_WEIGHTS, Refinement
     from torchref.refinement.weighting import ManualWeighting
 
-    out = Path(a.out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    mtz = prepare_mtz(a.mtz, a.flags, a.dmin, out / "data_with_flags.mtz")
-    truth = atoms(a.truth)
-    rows = [{"model": "start", **score(atoms(a.start), truth)}]
-    if a.phenix:
-        rows.append({"model": "phenix (pipeline refine2)", **score(atoms(a.phenix), truth)})
-
+    rows = []
     for label, w_geom, w_adp in ARMS:
         t0 = time.time()
         kwargs = dict(data_file=str(mtz), pdb=a.start, french_wilson=False, anomalous=False,
@@ -98,6 +80,90 @@ def main() -> None:
         rows.append({"model": label, "r_work": rwork, "r_free": rfree,
                      "seconds": round(time.time() - t0, 1), **score(atoms(pdb), truth)})
         print(json.dumps(rows[-1]), flush=True)
+
+    return rows
+
+
+def run_own(a, mtz: Path, truth: dict, out: Path) -> list[dict]:
+    """`integrator.model.scaling.atom_refinement`: MLF, sigma_A on the free set, library restraints, L-BFGS."""
+    import gemmi
+    import torch
+
+    from integrator.model.scaling.atom_refinement import (
+        GeometryRestraints, MergedAmplitudes, RefineConfig, build_monomer_library, refine_atoms)
+    from integrator.model.scaling.atomic_structure_factors import AtomicStructureFactors
+
+    m = rs.read_mtz(str(mtz))
+    hkl = m.get_hkls()
+    st = gemmi.read_structure(a.start)
+    names = sorted({r.name for ch in st[0] for r in ch})
+    monlib = build_monomer_library(a.chem_data, names, out / "monlib")
+    restraints = GeometryRestraints(a.start, monlib)
+    print("restraints", restraints.counts, flush=True)
+    rows = []
+    for w in (float(x) for x in a.own_weights.split(",")):
+        t0 = time.time()
+        torch.manual_seed(0)
+        at = AtomicStructureFactors(a.start, dmin=a.dmin, anisou="drop", solvent_units="e_per_A3",
+                                    k_sol_init=0.40, B_sol_init=120.0)
+        data = MergedAmplitudes.from_arrays(at, hkl, m["F"].to_numpy(float), m["SIGF"].to_numpy(float),
+                                            m["R-free-flags"].to_numpy() == 1, m.spacegroup)
+        cfg = RefineConfig(macro_cycles=a.macro_cycles, w_geometry=w, w_adp=w if w > 0 else 0.0)
+        hist = refine_atoms(at, data, restraints if w > 0 else None, cfg)
+        pdb = out / f"own_geom{w:g}.pdb"
+        write_pdb(a.start, at.atom_pos_mu.detach().numpy(), at.atom_b_iso.detach().numpy(), pdb)
+        rows.append({"model": f"own atom block, restraint weight {w:g}", "r_work": hist[-1]["r_work"],
+                     "r_free": hist[-1]["r_free"], "seconds": round(time.time() - t0, 1),
+                     **score(atoms(pdb), truth)})
+        print(json.dumps(rows[-1]), flush=True)
+    return rows
+
+
+def write_pdb(template: str, xyz, b, out: Path) -> None:
+    """The template with its non-hydrogen atoms' positions and B replaced, in file order."""
+    import gemmi
+
+    st = gemmi.read_structure(template)
+    k = 0
+    for ch in st[0]:
+        for res in ch:
+            for at in res:
+                if at.element.name in ("H", "D"):
+                    continue
+                at.pos = gemmi.Position(*map(float, xyz[k]))
+                at.b_iso = float(b[k])
+                at.aniso = gemmi.SMat33f(0, 0, 0, 0, 0, 0)
+                k += 1
+    st.write_pdb(str(out))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--mtz", required=True)
+    ap.add_argument("--flags", required=True)
+    ap.add_argument("--start", required=True)
+    ap.add_argument("--truth", required=True)
+    ap.add_argument("--phenix", help="phenix's refined model on the same MTZ, scored beside")
+    ap.add_argument("--dmin", type=float, default=1.70)
+    ap.add_argument("--macro-cycles", type=int, default=5)
+    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--engines", default="torchref", help="comma list of torchref, own")
+    ap.add_argument("--chem-data", help="phenix chem_data directory (engine own: monomer library)")
+    ap.add_argument("--own-weights", default="0,1", help="engine own: geometry weights, comma list")
+    a = ap.parse_args()
+
+    out = Path(a.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    mtz = prepare_mtz(a.mtz, a.flags, a.dmin, out / "data_with_flags.mtz")
+    truth = atoms(a.truth)
+    rows = [{"model": "start", **score(atoms(a.start), truth)}]
+    if a.phenix:
+        rows.append({"model": "phenix (pipeline refine2)", **score(atoms(a.phenix), truth)})
+
+    if "torchref" in a.engines:
+        rows += run_torchref(a, mtz, truth, out)
+    if "own" in a.engines:
+        rows += run_own(a, mtz, truth, out)
 
     keys = sorted({k for r in rows for k in r}, key=lambda k: (k != "model", k))
     with open(out / "refine_offline_vs_truth.csv", "w", newline="") as fh:
