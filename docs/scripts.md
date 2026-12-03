@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-367 scripts.
+368 scripts.
 
 ## Start here
 
@@ -51,6 +51,7 @@ per job, and it lives in the repo".
 | `poly/laue_dials_rerun.sbatch` | Rerun laue.predict and laue.integrate with another laue-dials, from the refined |
 | `poly/laue_process.sh` * | Tutorial-faithful laue-dials processing for one Laue sweep. |
 | `poly/pipeline.slurm` * | Post-training only: predict -> careless -> phenix.refine -> rs.find_peaks. |
+| `poly/rb_half_dataset_stats.py` | CChalf and CCanom of a merged rb export, from its per-observation table, as careless.stats computes them. |
 | `poly/rb_predict_config.py` | Derive a predict config that asks for the Rao-Blackwellized columns. |
 | `poly/run_pipeline.py` * | Drive a trained Laue run through predict -> careless -> phenix -> peaks. |
 | `poly/train.slurm` * | Train the Laue integrator, with the training-figure dumps enabled. |
