@@ -815,6 +815,9 @@ class IntegratorCfg:
     scale_known_spectrum_file: str | None = None
     scale_known_lorentz_d2: bool = False
     scale_known_spectrum_mlp: bool = False
+    # With scale_known_spectrum_mlp: the MLP's inputs, any of lambda, x, y, r, phi, d
+    # (LaueKnownPhysicsScale). None = [lambda], the MLP in lambda alone.
+    scale_known_mlp_inputs: list[str] | None = None
     scale_spectrum_degree: int = 40
     # Warm-start G(lambda) from a trained polychromatic_wilson model: an ABSOLUTE
     # path to a file with key 'c' (scripts/extract_spectrum.py from its

@@ -201,6 +201,7 @@ class AmortizedMergingIntegrator(BaseIntegrator):
                 spectrum_mlp=cfg.scale_known_spectrum_mlp,
                 spectrum_mlp_hidden=cfg.scale_mlp_hidden,
                 spectrum_mlp_layers=cfg.scale_mlp_layers,
+                spectrum_mlp_inputs=getattr(cfg, "scale_known_mlp_inputs", None),
                 degree=getattr(cfg, "scale_spectrum_degree", 40),
                 lambda_min=cfg.scale_lambda_min,
                 lambda_max=cfg.scale_lambda_max,

@@ -898,6 +898,7 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
         spectrum_mlp: bool = False,
         spectrum_mlp_hidden: int = 64,
         spectrum_mlp_layers: int = 3,
+        spectrum_mlp_inputs: list[str] | None = None,
         **kwargs,
     ):
         kwargs.update(lorentz=False, polarization=False, residual=False)
@@ -923,12 +924,29 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
         # G(lambda) as a small MLP in lambda alone instead of the Chebyshev series, zero at
         # the start like the series: the test of whether the flexible LaueMLPScale's better
         # fit to the true scale is a better representation of the spectrum.
+        # With `spectrum_mlp_inputs` the MLP sees more than lambda, so that it can take
+        # the within-reflection part of the scale that LaueMLPScale learns from the
+        # detector position, on top of the known P and d^2: "lambda", "x", "y" (detector
+        # position about the beam centre over r_max), "r" (radius over r_max), "phi"
+        # (cos and sin of the azimuth), "d" (d_min^2 / d^2). (lambda, x, y) or
+        # (lambda, r) fix d through Bragg's law, so the net is then free in d, which a
+        # merge cannot tell from I_h; (lambda, phi) leaves d undetermined.
         self.spectrum_net = None
+        self.mlp_inputs = list(spectrum_mlp_inputs or ["lambda"])
+        unknown = set(self.mlp_inputs) - {"lambda", "x", "y", "r", "phi", "d"}
+        if unknown:
+            raise ValueError(f"spectrum_mlp_inputs: unknown {sorted(unknown)}")
+        if self.mlp_inputs != ["lambda"] and not spectrum_mlp:
+            raise ValueError("spectrum_mlp_inputs needs spectrum_mlp")
+        self.register_buffer("mlp_r_max", torch.tensor(max(float(kwargs.get("r_max", 1500.0)), 1.0)),
+                             persistent=False)
+        self.register_buffer("mlp_d_min", torch.tensor(max(float(kwargs.get("d_min", 1.0)), 1e-3)),
+                             persistent=False)
         if spectrum_mlp:
             if spectrum_file is not None:
                 raise ValueError("spectrum_mlp and spectrum_file are alternatives")
             layers: list[nn.Module] = []
-            width_in = 1
+            width_in = len(self.mlp_inputs) + ("phi" in self.mlp_inputs)
             for _ in range(int(spectrum_mlp_layers)):
                 layers += [nn.Linear(width_in, int(spectrum_mlp_hidden)), nn.SiLU()]
                 width_in = int(spectrum_mlp_hidden)
@@ -969,11 +987,26 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
         self.lam_lo.fill_(lo)
         self.lam_hi.fill_(hi)
 
-    def log_G(self, wavelength: Tensor) -> Tensor:
+    def log_G(self, wavelength: Tensor, x: Tensor | None = None, y: Tensor | None = None,
+              d: Tensor | None = None) -> Tensor:
         lam = torch.maximum(torch.minimum(wavelength, self.lam_hi), self.lam_lo)
         if self.spectrum_net is not None:
-            x = ((lam - self.spectrum.lam_mid) / self.spectrum.lam_scale).unsqueeze(-1)
-            return self.spectrum_net(x).squeeze(-1)
+            cols = []
+            for name in self.mlp_inputs:
+                if name == "lambda":
+                    cols.append((lam - self.spectrum.lam_mid) / self.spectrum.lam_scale)
+                elif name == "x":
+                    cols.append((x - self.beam_cx) / self.mlp_r_max)
+                elif name == "y":
+                    cols.append((y - self.beam_cy) / self.mlp_r_max)
+                elif name == "r":
+                    cols.append(torch.sqrt((x - self.beam_cx).pow(2) + (y - self.beam_cy).pow(2)) / self.mlp_r_max)
+                elif name == "phi":
+                    phi = torch.atan2(y - self.beam_cy, x - self.beam_cx)
+                    cols += [torch.cos(phi), torch.sin(phi)]
+                elif name == "d":
+                    cols.append(self.mlp_d_min.pow(2) / d.clamp_min(1e-6).pow(2))
+            return self.spectrum_net(torch.stack(cols, dim=-1)).squeeze(-1)
         return self.spectrum.get_log_G(lam)
 
     def log_polarisation(self, wavelength: Tensor, x: Tensor, y: Tensor, d: Tensor) -> Tensor:
@@ -984,7 +1017,7 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
         return torch.log(P.clamp(min=1e-8))
 
     def forward(self, wavelength, x, y, d, image_num=None, absorption_sh=None) -> Tensor:
-        log_s = self.log_G(wavelength) + self.log_polarisation(wavelength, x, y, d)
+        log_s = self.log_G(wavelength, x, y, d) + self.log_polarisation(wavelength, x, y, d)
         if self.lorentz_d2:
             log_s = log_s + 2.0 * torch.log(d.clamp_min(1e-6))
         return torch.exp(log_s.clamp(-15.0, 15.0))

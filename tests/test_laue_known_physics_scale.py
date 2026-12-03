@@ -12,6 +12,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
 from integrator.model.scaling.chebyshev_scale import (
@@ -163,3 +164,76 @@ def test_it_reaches_the_merge_through_the_factory():
     }
     s = model._get_scale(meta, torch.device("cpu"))
     assert s.shape == (2,) and torch.all(s > 0)
+
+
+def test_mlp_inputs_default_is_lambda_alone_and_unchanged():
+    kw = dict(spectrum_mlp=True, lambda_min=1.01, lambda_max=1.19, degree=6, beam_center=list(BEAM))
+    a = LaueKnownPhysicsScale(**kw)
+    b = LaueKnownPhysicsScale(spectrum_mlp_inputs=["lambda"], **kw)
+    assert a.mlp_inputs == ["lambda"]
+    assert a.spectrum_net[0].in_features == 1
+    assert list(a.state_dict()) == list(b.state_dict())
+
+
+@pytest.mark.parametrize("inputs,width", [(["lambda", "x", "y"], 3), (["lambda", "phi"], 3),
+                                          (["lambda", "r", "d"], 3)])
+def test_mlp_inputs_widen_the_net_and_start_flat(inputs, width):
+    s = LaueKnownPhysicsScale(spectrum_mlp=True, spectrum_mlp_inputs=inputs, lambda_min=1.01, lambda_max=1.19,
+                              degree=6, beam_center=list(BEAM), r_max=1721.0, d_min=1.63)
+    assert s.spectrum_net[0].in_features == width
+    lam, x, y, d = (torch.tensor([1.05, 1.15]), torch.tensor([100.0, 3000.0]), torch.tensor([200.0, 1000.0]),
+                    torch.tensor([2.0, 3.0]))
+    assert torch.allclose(s.log_G(lam, x, y, d), torch.zeros(2))
+    with torch.no_grad():
+        for p in s.spectrum_net.parameters():
+            p.add_(0.1)
+    # with lambda held, a different detector position changes G when position is an input
+    g = s.log_G(torch.tensor([1.1, 1.1]), torch.tensor([100.0, 3000.0]), torch.tensor([200.0, 1000.0]),
+                torch.tensor([2.0, 3.0]))
+    assert float((g[0] - g[1]).abs()) > 0
+
+
+def test_phi_input_is_blind_to_radius():
+    s = LaueKnownPhysicsScale(spectrum_mlp=True, spectrum_mlp_inputs=["lambda", "phi"], lambda_min=1.01,
+                              lambda_max=1.19, degree=6, beam_center=list(BEAM))
+    with torch.no_grad():
+        for p in s.spectrum_net.parameters():
+            p.add_(0.1)
+    cx, cy = BEAM
+    lam = torch.tensor([1.1, 1.1])
+    x = torch.tensor([cx + 100.0, cx + 1000.0])
+    y = torch.tensor([cy + 100.0, cy + 1000.0])  # same azimuth, ten times the radius
+    g = s.log_G(lam, x, y, torch.tensor([2.0, 5.0]))
+    assert torch.allclose(g[0], g[1])
+
+
+def test_mlp_inputs_are_checked():
+    kw = dict(lambda_min=1.01, lambda_max=1.19, degree=6, beam_center=list(BEAM))
+    with pytest.raises(ValueError):
+        LaueKnownPhysicsScale(spectrum_mlp=True, spectrum_mlp_inputs=["lambda", "z"], **kw)
+    with pytest.raises(ValueError):
+        LaueKnownPhysicsScale(spectrum_mlp_inputs=["lambda", "x"], **kw)
+
+
+def test_mlp_inputs_key_defaults_off_and_reaches_the_scale_through_the_factory():
+    from dataclasses import fields
+
+    import yaml
+
+    from integrator.configs.integrator import IntegratorCfg
+    from integrator.utils.factory_utils import construct_integrator
+
+    assert {x.name: x for x in fields(IntegratorCfg)}["scale_known_mlp_inputs"].default is None
+    cfg = yaml.safe_load((ROOT / "tests" / "configs" / "sim_laue_physical.yaml").read_text())
+    args = cfg["integrator"]["args"]
+    args.update(scale_laue_physical=False, scale_laue_known_physics=True, scale_known_lorentz_d2=True,
+                scale_known_spectrum_mlp=True, scale_known_mlp_inputs=["lambda", "phi"])
+    model = construct_integrator(cfg)
+    assert model.scale_fn.mlp_inputs == ["lambda", "phi"]
+    assert model.scale_fn.spectrum_net[0].in_features == 3
+    meta = {"wavelength": torch.tensor([1.05, 1.15]), "xyzcal.px.0": torch.tensor([100.0, 3000.0]),
+            "xyzcal.px.1": torch.tensor([200.0, 1000.0]), "d": torch.tensor([2.0, 3.0])}
+    s = model._get_scale(meta, torch.device("cpu"))
+    assert s.shape == (2,) and torch.all(s > 0)
+    s.sum().backward()
+    assert model.scale_fn.spectrum_net[-1].weight.grad is not None
