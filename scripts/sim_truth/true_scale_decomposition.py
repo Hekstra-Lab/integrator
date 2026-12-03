@@ -142,6 +142,10 @@ def main() -> None:
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--min-itrue", type=float, default=1.0)
     ap.add_argument("--checkpoint", type=Path, default=None, help="a merging run's checkpoint with a LaueSpectralScale")
+    ap.add_argument("--run-dir", type=Path, default=None,
+                    help="score ANY trained scale: rebuild the run's model from its config_log.yaml, load "
+                         "the checkpoint (--checkpoint, default the last), and evaluate its own _get_scale "
+                         "on the truth table's lambda, detector position and d")
     ap.add_argument("--lambda-range", type=float, nargs=2, default=None, help="the scale's lambda_min, lambda_max")
     ap.add_argument("--model-polarisation", type=float, nargs=4, default=None,
                     metavar=("FRACTION", "E_AXIS_DEG", "BEAM_X", "BEAM_Y"),
@@ -213,7 +217,34 @@ def main() -> None:
     rows.append({"dataset": a.dataset, "stage": "+residual(x,y,d)", "rms_resid": r.std(),
                  "frac_var_explained": 1 - r.var() / y.var()})
 
-    if a.checkpoint is not None:
+    if a.run_dir is not None:
+        import glob
+
+        import torch
+        import yaml as _yaml
+
+        from integrator.utils.factory_utils import construct_integrator
+
+        cfg = _yaml.safe_load((a.run_dir / "config_log.yaml").read_text())
+        ck = a.checkpoint or sorted(glob.glob(str(a.run_dir / "files" / "checkpoints" / "epoch=*.ckpt")))[-1]
+        model = construct_integrator(cfg, skip_warmstart=True)
+        sd = torch.load(ck, map_location="cpu", weights_only=False)["state_dict"]
+        model.load_state_dict(sd, strict=False)
+        model.eval()
+        f32 = lambda col: torch.as_tensor(t[col].to_numpy().copy(), dtype=torch.float32)  # noqa: E731
+        shot_num = torch.as_tensor(
+            np.array([int(str(x).rsplit("_", 1)[-1]) - 1 for x in t["shot"].to_list()]), dtype=torch.float32)
+        meta = {"wavelength": f32("lam_mean"), "xyzcal.px.0": f32("x_cen"), "xyzcal.px.1": f32("y_cen"),
+                "d": f32("d"), "image_num": shot_num, "xyzcal.px.2": torch.zeros(len(t))}
+        with torch.no_grad():
+            log_g = np.log(np.clip(model._get_scale(meta, torch.device("cpu")).double().numpy(), 1e-30, None))
+        if demean is not None:
+            log_g = demean(log_g)
+        dev = (log_g - log_g.mean()) - (y - y.mean())
+        rows.append({"dataset": a.dataset, "stage": f"model scale ({type(model.scale_fn).__name__})",
+                     "rms_resid": dev.std(), "frac_var_explained": 1 - dev.var() / y.var(),
+                     "cc_learned_vs_true": float(np.corrcoef(log_g, y)[0, 1])})
+    elif a.checkpoint is not None:
         import torch
 
         from integrator.model.loss.learned_spectrum import ChebyshevSpectrum
