@@ -901,9 +901,11 @@ class LaueKnownPhysicsScale(LaueSpectralScale):
         super().__init__(freeze_spectrum=False, **kwargs)
         self.register_buffer("tau_known", torch.tensor(2.0 * float(polarisation_fraction) - 1.0))
         self.register_buffer("e_axis", torch.tensor(float(e_axis_deg) * 3.141592653589793 / 180.0))
-        # the wavelengths G is evaluated at; no clamp unless a spectrum file sets one
-        self.register_buffer("lam_lo", torch.tensor(float("-inf")))
-        self.register_buffer("lam_hi", torch.tensor(float("inf")))
+        # the wavelengths G is evaluated at; no clamp unless a spectrum file sets one.
+        # Not saved: the range is rebuilt from the file at construction, and a
+        # checkpoint trained before the clamp existed has to load
+        self.register_buffer("lam_lo", torch.tensor(float("-inf")), persistent=False)
+        self.register_buffer("lam_hi", torch.tensor(float("inf")), persistent=False)
         if spectrum_file is not None:
             self._fit_spectrum(spectrum_file, degree=int(kwargs.get("degree", 40)))
         if freeze:
