@@ -223,3 +223,19 @@ def test_fit_sigma_a_recovers_a_dispersion_on_synthetic_intensities():
                              shell=shell, n_shells=n_shells, target="intensity")
     fit_sigma_a(data2, fc, data2.free)
     assert data2.eta is None
+
+
+def test_a_failing_lbfgs_step_restores_the_block(monkeypatch):
+    """A line search that raises (the plane eigendecomposition on non-finite positions) leaves the block unchanged."""
+    from integrator.model.scaling import atom_refinement as ar
+
+    x = torch.nn.Parameter(torch.tensor([1.0, 2.0]))
+
+    def boom(self, closure):
+        with torch.no_grad():
+            x.add_(float("nan"))
+        raise torch.linalg.LinAlgError("ill-conditioned")
+
+    monkeypatch.setattr(torch.optim.LBFGS, "step", boom)
+    ar._lbfgs_step([x], [x], None, None, None, None, None, None, ar.RefineConfig(), None, None, 0.0)
+    assert torch.equal(x.detach(), torch.tensor([1.0, 2.0]))

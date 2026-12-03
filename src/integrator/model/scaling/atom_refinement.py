@@ -32,6 +32,7 @@ absorbed by D); a weak tether of the mean B to its starting value fixes that gau
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,8 @@ import torch
 from torch import Tensor
 
 from integrator.model.scaling.atomic_structure_factors import AtomicStructureFactors
+
+logger = logging.getLogger(__name__)
 
 # ----------------------------------------------------------------------------
 # geometry
@@ -606,7 +609,22 @@ def _lbfgs_step(block, all_params, atoms, data, work, d_s, sig_s, restraints, cf
         loss.backward()
         return loss
 
-    opt.step(closure)
+    # a line-search trial can carry the positions to non-finite values, where the plane
+    # restraint's eigendecomposition raises; the block is then restored and left unchanged
+    # for this step (a run that never fails is unaffected)
+    saved = [p.detach().clone() for p in block]
+    try:
+        opt.step(closure)
+        failed = not all(torch.isfinite(p).all() for p in block)
+    except (torch.linalg.LinAlgError, RuntimeError) as err:
+        failed = True
+        logger.warning("atom L-BFGS step failed (%s); block restored", err)
+    if failed:
+        with torch.no_grad():
+            for p, s in zip(block, saved, strict=True):
+                p.copy_(s)
+        for p in all_params:
+            p.grad = None
 
 
 def refine_atoms(atoms: AtomicStructureFactors | RefinableModel, data: MergedAmplitudes,
