@@ -163,6 +163,11 @@ def parse_args():
         help="pass-2 eff in place of phenix.eff2 (see --phenix-eff1).",
     )
     p.add_argument(
+        "--phenix-pdb", type=Path, default=None,
+        help="start model in place of phenix.pdb, e.g. one with riding hydrogens added by "
+             "phenix.reduce; pair with --refine-tag.",
+    )
+    p.add_argument(
         "--phenix-dmin", type=float, default=None,
         help="refine only to this resolution, in both passes. For putting "
              "a model and a reference whose merges reach different limits "
@@ -753,6 +758,8 @@ def main():
 
     if args.phenix_dmin is not None:
         cfg.setdefault("phenix", {})["d_min"] = args.phenix_dmin
+    if args.phenix_pdb is not None:
+        cfg.setdefault("phenix", {})["pdb"] = str(args.phenix_pdb.resolve())
     if args.phenix_eff1 is not None:
         cfg.setdefault("phenix", {})["eff1"] = str(args.phenix_eff1.resolve())
     if args.phenix_eff2 is not None:

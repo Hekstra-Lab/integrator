@@ -34,7 +34,7 @@
 # full-range one rather than over it.
 # MERGED_MODEL=1 scores a model that merges internally (run_pipeline.py --merged-model):
 # its merged MTZ goes straight to phenix; MERGED_EXPORT=rb scores the merged rb export
-# instead of the conjugate posterior. PHENIX_EFF1/PHENIX_EFF2 swap the effs, e.g. for
+# instead of the conjugate posterior. PHENIX_PDB swaps the start model. PHENIX_EFF1/PHENIX_EFF2 swap the effs, e.g. for
 # the I-column variants, with REFINE_TAG keeping the two refinements apart.
 # PREDICT_ENV, PREDICT_EXPORT (deconv | rb | lc) and PREDICT_CONFIG set the predict
 # step's env, exported intensity and config (run_pipeline.py --predict-*). For
@@ -108,5 +108,6 @@ fi
     ${PREDICT_CONFIG:+--predict-config "$PREDICT_CONFIG"} \
     ${MERGED_MODEL:+--merged-model} \
     ${MERGED_EXPORT:+--merged-export "$MERGED_EXPORT"} \
+    ${PHENIX_PDB:+--phenix-pdb "$PHENIX_PDB"} \
     ${PHENIX_EFF1:+--phenix-eff1 "$PHENIX_EFF1"} \
     ${PHENIX_EFF2:+--phenix-eff2 "$PHENIX_EFF2"}
