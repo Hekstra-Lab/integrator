@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-370 scripts.
+371 scripts.
 
 ## Start here
 
@@ -256,6 +256,7 @@ per job, and it lives in the repo".
 | `sim_truth/laue_profiles.py` | laue.integrate's fitted per-reflection profiles, laid on our shoebox windows. |
 | `sim_truth/laue_stage_counts.py` | How many reflections survive each laue-dials stage on a datsimx row, beside how many the simulation holds. |
 | `sim_truth/learned_params_vs_truth.py` | Learned Wilson spectrum G(lambda) and learned profile parameters of trained runs, against the simulation's truth. |
+| `sim_truth/make_scale_groups.py` | A shoebox set with serial-like scale errors: low multiplicity, and an unknown scale per group of ~30 spots. |
 | `sim_truth/pixel_noise_check.py` | Whether the shoeboxes' pixels are what the likelihood assumes: independent Poisson about a flat background. |
 | `sim_truth/prior_check.py` | Prior checks of trained runs' Wilson intensity prior: against the simulation's true intensities, and prior-predictively. |
 | `sim_truth/refine_offline_vs_truth.py` | Refine a start model against one merged MTZ with TorchRef, and score it and phenix's model against the true atoms. |
