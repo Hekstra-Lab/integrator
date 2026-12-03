@@ -140,6 +140,13 @@ def parse_args():
              "an export needs.",
     )
     p.add_argument(
+        "--merged-model", action="store_true",
+        help="the run's integrator merges internally (svae_merging and its kin): predict "
+             "writes each selected checkpoint's merged MTZ (integrator.cli.pred "
+             "--write-merged-mtz), careless and stats are skipped, and phenix and peaks "
+             "run on <epoch>/merged_score/merged_0.mtz. Off by default.",
+    )
+    p.add_argument(
         "--phenix-eff1", type=Path, default=None,
         help="pass-1 eff in place of phenix.eff1, e.g. the I-column variant "
              "(reference_data/*_fixedfree_I.eff) for refining a merged MTZ on its "
@@ -819,6 +826,10 @@ def main():
 
     print(f"run dir  : {run_dir}")
     print(f"steps    : {', '.join(steps)}")
+    if args.merged_model:
+        run_merged_model(cfg, run_dir, steps, args)
+        print("\ndone")
+        return 0
     print(f"careless : config {cfg.get('careless', {}).get('config', 4)}")
 
     if "predict" in steps:
@@ -834,6 +845,55 @@ def main():
 
     print("\ndone")
     return 0
+
+
+def run_merged_model(cfg, run_dir: Path, steps, args) -> None:
+    """The chain for a model that merges internally: its merged MTZ goes straight to phenix.
+
+    Per selected checkpoint (`predict.epoch`, as for the unmerged chain), predict writes
+    `<pred_dir>/epoch_XXXX/merged.mtz` with `integrator.cli.pred --write-merged-mtz`
+    (`finalize_merge` over the whole dataset, then the writer); it is copied to
+    `merged_score/merged_0.mtz`, the `<base>_0.mtz` name the phenix and peaks steps
+    read, and those run beside it. careless and stats do not apply and are skipped.
+    """
+    import shutil
+
+    pcfg = cfg.get("predict", {})
+    pred_dir = predictions_dir(run_dir, getattr(args, "pred_dir", None))
+    try:
+        ckpts = checkpoints_for(run_dir, pcfg.get("epoch", "last")) or []
+    except (OSError, KeyError):
+        ckpts = []
+    if args.epoch is not None:
+        ckpts = [c for c in ckpts if epoch_of(c) == args.epoch]
+    if not ckpts:
+        raise SystemExit(f"no checkpoint selected under {run_dir}")
+    skipped = [s for s in steps if s in ("careless", "stats")]
+    if skipped:
+        print(f"merged   : skipping {skipped}; the model merged its own data")
+    for ckpt in ckpts:
+        e = epoch_of(ckpt)
+        mtz = pred_dir / f"epoch_{e:04d}" / "merged.mtz"
+        if "predict" in steps:
+            cmd = (f"python -m integrator.cli.pred -v --run-dir {run_dir} --ckpt {ckpt} "
+                   f"--write-merged-mtz merged.mtz")
+            run(in_env(cmd, pcfg.get("env")), dry=args.dry_run)
+        work = mtz.parent / "merged_score"
+        merged = work / "merged_0.mtz"
+        if not args.dry_run:
+            if not mtz.exists():
+                raise SystemExit(f"{mtz} does not exist; run the predict step")
+            work.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(mtz, merged)
+        work_dir = work / refine_dir_name("merged", args.refine_tag)
+        print(f"\nmerged   : {mtz}")
+        refine2 = None
+        if "phenix" in steps:
+            refine2 = step_phenix(cfg, merged, work_dir, args.dry_run)
+        if "peaks" in steps:
+            step_peaks(cfg, refine2 or work_dir / "refine2", merged, args.dry_run)
+        if "model" in steps:
+            step_model(cfg, run_dir, merged, work_dir, args.dry_run)
 
 
 def downstream_mtzs(cfg, run_dir: Path, args) -> list[Path]:

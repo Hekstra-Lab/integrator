@@ -32,6 +32,9 @@
 #       STEPS=phenix,peaks PHENIX_DMIN=1.70 sbatch scripts/poly/pipeline.slurm
 # REFINE_TAG=<tag> writes that refinement into config<N>_refine_<tag>, beside the
 # full-range one rather than over it.
+# MERGED_MODEL=1 scores a model that merges internally (run_pipeline.py --merged-model):
+# its merged MTZ goes straight to phenix. PHENIX_EFF1/PHENIX_EFF2 swap the effs, e.g. for
+# the I-column variants, with REFINE_TAG keeping the two refinements apart.
 # PREDICT_ENV, PREDICT_EXPORT (deconv | rb | lc) and PREDICT_CONFIG set the predict
 # step's env, exported intensity and config (run_pipeline.py --predict-*). For
 # svae_refinement: PREDICT_ENV=integrator-sfc PREDICT_EXPORT=deconv and a
@@ -101,4 +104,7 @@ fi
     ${CARELESS_SEED:+--careless-seed "$CARELESS_SEED"} \
     ${PREDICT_ENV:+--predict-env "$PREDICT_ENV"} \
     ${PREDICT_EXPORT:+--predict-export "$PREDICT_EXPORT"} \
-    ${PREDICT_CONFIG:+--predict-config "$PREDICT_CONFIG"}
+    ${PREDICT_CONFIG:+--predict-config "$PREDICT_CONFIG"} \
+    ${MERGED_MODEL:+--merged-model} \
+    ${PHENIX_EFF1:+--phenix-eff1 "$PHENIX_EFF1"} \
+    ${PHENIX_EFF2:+--phenix-eff2 "$PHENIX_EFF2"}

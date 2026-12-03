@@ -143,6 +143,10 @@ def main() -> None:
     ap.add_argument("--min-itrue", type=float, default=1.0)
     ap.add_argument("--checkpoint", type=Path, default=None, help="a merging run's checkpoint with a LaueSpectralScale")
     ap.add_argument("--lambda-range", type=float, nargs=2, default=None, help="the scale's lambda_min, lambda_max")
+    ap.add_argument("--model-polarisation", type=float, nargs=4, default=None,
+                    metavar=("FRACTION", "E_AXIS_DEG", "BEAM_X", "BEAM_Y"),
+                    help="the checkpoint's scale is LaueKnownPhysicsScale with this polarisation: "
+                         "its log P is added to the learned log G before scoring")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--within-reflection", action="store_true",
                     help="subtract each reflection's mean (Friedel-separate) from log s and from every "
@@ -221,6 +225,15 @@ def main() -> None:
         with torch.no_grad():
             spec.c.copy_(c)
             log_g = spec.get_log_G(torch.as_tensor(t["lam_mean"].to_numpy().copy(), dtype=torch.float32)).numpy()
+        if a.model_polarisation is not None:
+            from integrator.model.scaling.chebyshev_scale import LaueKnownPhysicsScale
+
+            f, ax, bx, by = a.model_polarisation
+            k = LaueKnownPhysicsScale(polarisation_fraction=f, e_axis_deg=ax, beam_center=[bx, by],
+                                      lambda_min=lo, lambda_max=hi, degree=len(c) - 1)
+            v = lambda col: torch.as_tensor(t[col].to_numpy().copy(), dtype=torch.float32)  # noqa: E731
+            with torch.no_grad():
+                log_g = log_g + k.log_polarisation(v("lam_mean"), v("x_cen"), v("y_cen"), v("d")).numpy()
         if demean is not None:
             log_g = demean(log_g)
         dev = (log_g - log_g.mean()) - (y - y.mean())
