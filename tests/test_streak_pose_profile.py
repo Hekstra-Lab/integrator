@@ -126,3 +126,119 @@ def test_builds_through_the_factory_and_trains_profile_and_encoder(path, batch):
     assert enc is not None
     g = sum(float(p.grad.abs().sum()) for p in enc.parameters() if p.grad is not None)
     assert g > 0
+
+
+# ---- streak_pose_profile_3d: rotation data, (D, H, W) = (3, 21, 21) ----
+
+D3, S3 = 3, 21
+P3 = D3 * S3 * S3
+BEAM3 = (2039.5, 2194.7)
+
+
+def _metadata3(t=None, zeta=None):
+    x = torch.tensor([600.0, 3500.0, 2039.5, 900.0, 3000.0, 1500.0])
+    y = torch.tensor([700.0, 900.0, 3600.0, 3400.0, 2194.7, 1200.0])
+    z0 = torch.tensor([100.0, 200.0, 300.0, 400.0, 500.0, 600.0])
+    t = torch.full((B,), 1.5) if t is None else t
+    return {
+        "xyzcal.px.0": x,
+        "xyzcal.px.1": y,
+        "xyzcal.px.2": z0 + t,
+        "bbox.0": torch.floor(x) - S3 // 2,
+        "bbox.2": torch.floor(y) - S3 // 2,
+        "bbox.4": z0,
+        "zeta": torch.tensor([0.9, -0.5, 0.3, -0.8, 1.0, 0.2]) if zeta is None else zeta,
+        "d": torch.full((B,), 2.0),
+        "lp": torch.full((B,), 0.6),
+        "group_label": torch.zeros(B, dtype=torch.long),
+    }
+
+
+def _new3(**kw):
+    return REGISTRY["surrogates"]["streak_pose_profile_3d"](
+        input_dim=32, beam_center=BEAM3, output_dim=P3, profile_shape=(D3, S3, S3), **kw
+    )
+
+
+def _frame_mass(p):
+    return p.reshape(*p.shape[:-1], D3, S3 * S3).sum(-1)
+
+
+def test_3d_is_registered():
+    assert "streak_pose_profile_3d" in REGISTRY["surrogates"]
+
+
+def test_3d_frame_split_follows_the_frame_edges():
+    # a rocking width far below one frame: centroid mid-frame -> one frame, on an edge -> half each
+    m = _new3(frame_width_init=0.02)
+    z = torch.zeros(1, B, 4)
+    x = torch.zeros(B, 32)
+    one = torch.ones(B)
+    with torch.no_grad():
+        mid = _frame_mass(m.profile(_metadata3(t=1.5 * one, zeta=one), None, z, x))[0]
+        edge = _frame_mass(m.profile(_metadata3(t=1.0 * one, zeta=one), None, z, x))[0]
+    torch.testing.assert_close(mid[:, 1], torch.ones(B), atol=1e-3, rtol=0)
+    torch.testing.assert_close(edge[:, :2], torch.full((B, 2), 0.5), atol=1e-3, rtol=0)
+
+
+def test_3d_rocking_width_scales_as_one_over_zeta():
+    # frame mass outside the centre frame for a Gaussian of sd s centred mid-frame is 2 Phi(-0.5 / s)
+    m = _new3(frame_width_init=0.2)
+    z = torch.zeros(1, B, 4)
+    x = torch.zeros(B, 32)
+    zeta = torch.tensor([1.0, 0.5, 0.25, -1.0, -0.5, -0.25])
+    with torch.no_grad():
+        p = m.profile(_metadata3(zeta=zeta), None, z, x)[0]
+    out = 1 - _frame_mass(p)[:, 1]
+    s = 0.2 / zeta.abs()
+    s = m.cap_t * torch.tanh(s / m.cap_t)
+    full = torch.special.ndtr(1.5 / s) - torch.special.ndtr(-1.5 / s)  # mass inside the three-frame box
+    want = (full - (torch.special.ndtr(0.5 / s) - torch.special.ndtr(-0.5 / s))) / full
+    torch.testing.assert_close(out, want, atol=2e-3, rtol=0)
+
+
+def test_3d_initial_kl_is_zero_and_profile_is_normalised():
+    m = _new3()
+    md = _metadata3()
+    mask = torch.ones(B, P3)
+    mask[0, :100] = 0.0
+    x = torch.zeros(B, 32)
+    with torch.no_grad():
+        out = m(x, mc_samples=5, metadata=md, mask=mask)
+        p0 = m.profile(md, mask, torch.zeros(1, B, 4), x)[0]
+    torch.testing.assert_close(out.kl, torch.zeros(B), atol=1e-3, rtol=0)
+    torch.testing.assert_close(out.mean_profile, p0, rtol=1e-3, atol=1e-6)
+    assert out.zp.shape == (5, B, P3)
+    torch.testing.assert_close(out.zp.sum(-1), torch.ones(5, B))
+    assert float(out.zp[:, 0, :100].abs().max()) == 0.0
+
+
+def test_3d_kl_is_the_closed_form():
+    m = _new3()
+    x = torch.randn(B, 32)
+    with torch.no_grad():
+        m.pose_head.weight.normal_(0, 0.2)
+        q = m.posterior(x)
+        out = m(x, mc_samples=2, metadata=_metadata3(), mask=torch.ones(B, P3))
+    assert q.loc.shape == (B, 4)
+    want = 0.5 * (q.loc**2 + q.scale**2 - 1 - 2 * q.scale.log()).sum(-1)
+    torch.testing.assert_close(out.kl, want)
+
+
+def test_3d_builds_through_the_factory_and_trains_profile_and_encoder():
+    yaml = pytest.importorskip("yaml")
+    path = ROOT / "configs" / "mono" / "hewl9b7c_streak_pose_3d.yaml"
+    model = construct_integrator(yaml.safe_load(path.read_text())).train()
+    qp = model.surrogates["qp"]
+    assert type(qp).__name__ == "StreakPoseProfile3D"
+    assert qp.profile_shape == (D3, S3, S3)
+    torch.manual_seed(0)
+    counts = torch.poisson(torch.full((B, P3), 2.0))
+    counts[:, S3 * S3 + (S3 * S3) // 2] += 300.0
+    mask = torch.ones(B, P3, 1)
+    out = model(counts, counts.clone().unsqueeze(-1), mask, _metadata3())
+    out["forward_out"]["rates"].sum().backward()
+    dead = [n for n, p in qp.named_parameters() if p.grad is None or float(p.grad.abs().sum()) == 0]
+    assert not dead, dead
+    enc = model.encoders["profile"]
+    assert sum(float(p.grad.abs().sum()) for p in enc.parameters() if p.grad is not None) > 0

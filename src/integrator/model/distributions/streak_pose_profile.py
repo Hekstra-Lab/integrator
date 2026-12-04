@@ -34,6 +34,7 @@ from torch.distributions import Normal, kl_divergence
 
 from integrator.model.distributions.profile_geometry import (
     N_GEOM_FEATURES,
+    detector_polar,
     geometry_features,
 )
 from integrator.model.distributions.profile_surrogates import (
@@ -116,17 +117,23 @@ class StreakPoseProfileSurrogate(nn.Module):
         )
         nn.init.normal_(self.shape_head[-1].weight, std=1e-3)
         with torch.no_grad():
-            self.shape_head[-1].bias.copy_(self._initial_theta(min(h, w), init_grid_scale))
+            self.shape_head[-1].bias.copy_(
+                self._initial_theta(min(h, w), init_grid_scale)
+            )
 
         # x -> (mu, raw sd) of q(z | x); starts at mu = 0, s = 1, so KL = 0
         self.pose_head = nn.Linear(int(input_dim), 6)
         nn.init.normal_(self.pose_head.weight, std=1e-3)
         with torch.no_grad():
-            self.pose_head.bias.copy_(torch.tensor([0.0] * 3 + [math.log(math.expm1(1.0))] * 3))
+            self.pose_head.bias.copy_(
+                torch.tensor([0.0] * 3 + [math.log(math.expm1(1.0))] * 3)
+            )
 
         self.register_buffer(
             "pose_sd",
-            torch.tensor([pose_sd_u, pose_sd_v, math.radians(pose_sd_psi_deg)]),
+            torch.tensor(
+                [pose_sd_u, pose_sd_v, math.radians(pose_sd_psi_deg)]
+            ),
         )
 
         # pixel centres relative to the window centre
@@ -135,8 +142,12 @@ class StreakPoseProfileSurrogate(nn.Module):
             torch.arange(w, dtype=torch.float32) - (w - 1) / 2,
             indexing="ij",
         )
-        self.register_buffer("_px", xx.reshape(-1).contiguous(), persistent=False)
-        self.register_buffer("_py", yy.reshape(-1).contiguous(), persistent=False)
+        self.register_buffer(
+            "_px", xx.reshape(-1).contiguous(), persistent=False
+        )
+        self.register_buffer(
+            "_py", yy.reshape(-1).contiguous(), persistent=False
+        )
 
     def _width(self, raw: Tensor) -> Tensor:
         """Width in px, in (0, cap): cap tanh(softplus(raw) / cap)."""
@@ -151,7 +162,9 @@ class StreakPoseProfileSurrogate(nn.Module):
         def inv(y):  # inverse of _width
             return np.log(np.expm1(cap * np.arctanh(y / cap)))
 
-        th = np.concatenate([inv(along), inv(across), np.zeros(K), np.zeros(2)])
+        th = np.concatenate(
+            [inv(along), inv(across), np.zeros(K), np.zeros(2)]
+        )
         return torch.tensor(th, dtype=torch.float32)
 
     def shape(self, feats: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor]:
@@ -164,27 +177,43 @@ class StreakPoseProfileSurrogate(nn.Module):
     def centroid(self, metadata: dict, like: Tensor) -> tuple[Tensor, Tensor]:
         """Predicted centroid relative to the window centre, x and y (each (B,)), px."""
         _, h, w = self.profile_shape
-        fx = metadata["xyzcal.px.0"].reshape(-1) - metadata["bbox.0"].reshape(-1)
-        fy = metadata["xyzcal.px.1"].reshape(-1) - metadata["bbox.2"].reshape(-1)
+        fx = metadata["xyzcal.px.0"].reshape(-1) - metadata["bbox.0"].reshape(
+            -1
+        )
+        fy = metadata["xyzcal.px.1"].reshape(-1) - metadata["bbox.2"].reshape(
+            -1
+        )
         # DIALS puts pixel i's centre at i + 0.5; ours is at i - (side - 1) / 2
         return fx.to(like) - 0.5 - (w - 1) / 2, fy.to(like) - 0.5 - (h - 1) / 2
 
-    def profile(self, metadata: dict, mask: Tensor | None, z: Tensor, like: Tensor) -> Tensor:
+    def profile(
+        self,
+        metadata: dict,
+        mask: Tensor | None,
+        z: Tensor,
+        like: Tensor,
+    ) -> Tensor:
         """The profile at pose z, (S, B, 3) -> (S, B, n_pix), summing to 1 on the valid pixels."""
-        feats, phi = geometry_features(metadata, self.beam_center, self.lambda_min, self.lambda_max)
+        feats, phi = geometry_features(
+            metadata, self.beam_center, self.lambda_min, self.lambda_max
+        )
         feats, phi = feats.to(like), phi.to(like)
         a, c, wk, shift = self.shape(feats)
         fx, fy = self.centroid(metadata, like)
 
         # pose in physical units; centre offset is in the streak frame at phi
         dz = z * self.pose_sd
-        ox, oy = _rotate(shift[:, 0] + dz[..., 0], shift[:, 1] + dz[..., 1], phi)
+        ox, oy = _rotate(
+            shift[:, 0] + dz[..., 0], shift[:, 1] + dz[..., 1], phi
+        )
         cx, cy = fx + ox, fy + oy  # (S, B)
         axis = phi + dz[..., 2]  # (S, B)
 
         # pixels in the frame of the axis about the centre: u along, v across
         u, v = _rotate(
-            self._px - cx[..., None], self._py - cy[..., None], -axis[..., None]
+            self._px - cx[..., None],
+            self._py - cy[..., None],
+            -axis[..., None],
         )  # (S, B, n_pix)
 
         g = torch.exp(
@@ -217,7 +246,9 @@ class StreakPoseProfileSurrogate(nn.Module):
         mask = kwargs.get("mask")
         q = self.posterior(x)
         z = q.rsample((mc_samples,))  # (S, B, 3)
-        kl = kl_divergence(q, Normal(torch.zeros_like(q.loc), torch.ones_like(q.loc))).sum(-1)
+        kl = kl_divergence(
+            q, Normal(torch.zeros_like(q.loc), torch.ones_like(q.loc))
+        ).sum(-1)
         zeros = x.new_zeros(x.shape[0], 1)
         return ProfileSurrogateOutput(
             zp=self.profile(metadata, mask, z, x),
@@ -226,3 +257,150 @@ class StreakPoseProfileSurrogate(nn.Module):
             scale=torch.ones_like(zeros),
             kl=kl,
         )
+
+
+class StreakPoseProfile3D(StreakPoseProfileSurrogate):
+    """`streak_pose_profile` for rotation data: the in-plane mixture times a rocking curve binned on the frames.
+
+    Each component is separable,
+
+        G_k(x, y, j) = G_k(x, y) * F_k(j),
+        F_k(j) = Phi((j + 1 - t) / s_k) - Phi((j - t) / s_k),
+
+    with G_k(x, y) the in-plane Gaussian of `streak_pose_profile`, j = 0..D-1
+    the frames of the box, t = xyzcal.px.2 - bbox.4 + sd_w z_w the centroid in
+    frames from the box's first frame edge, and s_k the rocking-curve sd in
+    frames. F_k is the Gaussian integrated over each frame, which on coarse
+    slicing is the whole frame-axis profile: a spot whose rocking width is
+    below one frame splits between frames by where t sits against the edges.
+    The width scales with the Lorentz factor,
+
+        s_k = cap_t tanh(softplus(raw_k) / (max(|zeta|, zeta_min) cap_t)),
+
+    so raw_k is the width at |zeta| = 1 and cap_t = D bounds it near the
+    rotation axis. The shape head reads nine features with no wavelength:
+    r, r^2, cos/sin phi, cos/sin 2 phi, zeta, |zeta|, r |zeta|. The pose
+    gains z_w, a centroid shift along the frame axis with prior sd `pose_sd_w`
+    frames.
+
+    Args:
+        profile_shape: Box as `(D, H, W)`.
+        pose_sd_w: Prior sd of the frame-axis centroid perturbation, frames.
+        frame_width_init: Starting rocking sd at |zeta| = 1, frames.
+        zeta_min: Floor on |zeta| in the Lorentz scaling.
+        **kwargs: As `StreakPoseProfileSurrogate`; `lambda_min`/`lambda_max`
+            are accepted and unused.
+    """
+
+    def __init__(
+        self,
+        input_dim: int = 32,
+        beam_center=None,
+        output_dim: int = 1323,
+        profile_shape=(3, 21, 21),
+        n_components: int = 3,
+        init_grid_scale: float = 1.0,
+        geom_hidden: int = 32,
+        pose_sd_u: float = 1.0,
+        pose_sd_v: float = 1.0,
+        pose_sd_psi_deg: float = 3.0,
+        pose_sd_w: float = 0.25,
+        frame_width_init: float = 0.3,
+        zeta_min: float = 0.05,
+        **kwargs,
+    ) -> None:
+        d, h, w = (int(v) for v in profile_shape)
+        if d * h * w != int(output_dim):
+            raise ValueError(f"profile_shape {(d, h, w)} has {d * h * w} pixels, output_dim is {output_dim}")
+        if pose_sd_w <= 0 or frame_width_init <= 0 or zeta_min <= 0:
+            raise ValueError("pose_sd_w, frame_width_init and zeta_min must be positive")
+        # the in-plane part is the 2-D model's: its grid, cap, floor and helpers
+        super().__init__(
+            input_dim=input_dim,
+            beam_center=beam_center,
+            output_dim=h * w,
+            profile_shape=(1, h, w),
+            n_components=n_components,
+            init_grid_scale=init_grid_scale,
+            geom_hidden=geom_hidden,
+            pose_sd_u=pose_sd_u,
+            pose_sd_v=pose_sd_v,
+            pose_sd_psi_deg=pose_sd_psi_deg,
+            **kwargs,
+        )
+        self.profile_shape = (d, h, w)
+        self.floor = self.floor / d  # base_floor spread over D H W voxels
+        self.cap_t = float(d)
+        self.zeta_min = float(zeta_min)
+        K = self.K
+
+        # f(m) -> [along (K), across (K), rocking (K), weight logits (K), shift (2)]
+        self.shape_head = nn.Sequential(
+            nn.Linear(9, geom_hidden),
+            nn.SiLU(),
+            nn.Linear(geom_hidden, geom_hidden),
+            nn.SiLU(),
+            nn.Linear(geom_hidden, 4 * K + 2),
+        )
+        nn.init.normal_(self.shape_head[-1].weight, std=1e-3)
+        th2 = self._initial_theta(min(h, w), init_grid_scale)
+        cap_t = self.cap_t
+        raw_t = math.log(math.expm1(cap_t * math.atanh(frame_width_init / cap_t)))
+        with torch.no_grad():
+            self.shape_head[-1].bias.copy_(
+                torch.cat([th2[: 2 * K], torch.full((K,), raw_t), th2[2 * K :]])
+            )
+
+        # x -> (mu, raw sd) of q(z | x), z = (z_u, z_v, z_psi, z_w)
+        self.pose_head = nn.Linear(int(input_dim), 8)
+        nn.init.normal_(self.pose_head.weight, std=1e-3)
+        with torch.no_grad():
+            self.pose_head.bias.copy_(torch.tensor([0.0] * 4 + [math.log(math.expm1(1.0))] * 4))
+        self.pose_sd = torch.tensor([pose_sd_u, pose_sd_v, math.radians(pose_sd_psi_deg), pose_sd_w])
+
+    def features(self, metadata: dict, like: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        """Nine geometry features (B, 9), the azimuth phi (B,) and |zeta| (B,)."""
+        _, r, phi = detector_polar(metadata, self.beam_center)
+        r, phi = r.to(like), phi.to(like)
+        zeta = metadata["zeta"].reshape(-1).to(like)
+        az = zeta.abs()
+        feats = torch.stack(
+            [r, r**2, torch.cos(phi), torch.sin(phi), torch.cos(2 * phi), torch.sin(2 * phi), zeta, az, r * az],
+            dim=-1,
+        )
+        return feats, phi, az
+
+    def profile(self, metadata: dict, mask: Tensor | None, z: Tensor, like: Tensor) -> Tensor:
+        """The profile at pose z, (S, B, 4) -> (S, B, D H W), summing to 1 on the valid voxels."""
+        K = self.K
+        d, h, w = self.profile_shape
+        feats, phi, az = self.features(metadata, like)
+        a, c, raw_t, logits, shift = self.shape_head(feats).split([K, K, K, K, 2], -1)
+        shift = self.max_shift * torch.tanh(shift / self.max_shift)
+        a, c, wk = self._width(a), self._width(c), logits.softmax(-1)
+        lor = az.clamp_min(self.zeta_min)[:, None] * self.cap_t
+        s_t = self.cap_t * torch.tanh(F.softplus(raw_t) / lor)  # (B, K), frames
+        fx, fy = self.centroid(metadata, like)
+
+        dz = z * self.pose_sd
+        ox, oy = _rotate(shift[:, 0] + dz[..., 0], shift[:, 1] + dz[..., 1], phi)
+        cx, cy = fx + ox, fy + oy  # (S, B)
+        axis = phi + dz[..., 2]
+        u, v = _rotate(self._px - cx[..., None], self._py - cy[..., None], -axis[..., None])
+        gxy = torch.exp(
+            -0.5 * (u[..., None] ** 2 / (a[:, None] ** 2 + 1 / 12) + v[..., None] ** 2 / (c[:, None] ** 2 + 1 / 12))
+        )  # (S, B, H W, K)
+
+        # centroid in frames from the box's first frame edge; frame j spans [j, j + 1)
+        t0 = metadata["xyzcal.px.2"].reshape(-1).to(like) - metadata["bbox.4"].reshape(-1).to(like)
+        t = t0 + dz[..., 3]  # (S, B)
+        edges = torch.arange(d + 1, dtype=like.dtype, device=like.device)
+        cdf = torch.special.ndtr((edges[:, None] - t[..., None, None]) / s_t[:, None, :])  # (S, B, D+1, K)
+        ft = cdf[..., 1:, :] - cdf[..., :-1, :]  # (S, B, D, K)
+
+        g = (ft[..., :, None, :] * gxy[..., None, :, :]).reshape(*gxy.shape[:2], d * h * w, K)
+        if mask is not None:
+            g = g * mask.reshape(mask.shape[0], -1).to(g)[..., None]
+        g = g / g.sum(-2, keepdim=True).clamp_min(1e-30)
+        g = (g * wk[:, None]).sum(-1)
+        return masked_softmax(torch.log(g + self.floor), mask)
