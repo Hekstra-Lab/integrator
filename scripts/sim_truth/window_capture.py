@@ -88,6 +88,7 @@ def measure_shoeboxes(a):
     pre-PSF, the window exactly as the shoeboxes cut it (slid inward at panel edges).
     """
     import pandas as pd
+    from scipy.spatial import cKDTree
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from truth_table import hkl_key, load_shot
@@ -106,6 +107,18 @@ def measure_shoeboxes(a):
         totals = np.bincount(inv, weights=B[foot])
         rows_here = np.where(shot == sh)[0]
         listed = np.unique(hkl_key(hkl[rows_here, 0], hkl[rows_here, 1], hkl[rows_here, 2]))
+        if a.full_list_mask:
+            # every true reflection of the shot as a mask owner: the shoeboxes at their predicted
+            # centroids, every other reflection at its B-weighted true centroid (pixel centres at +0.5)
+            ys, xs = np.nonzero(foot)
+            wsum = np.bincount(inv, weights=B[foot])
+            cx_t = np.bincount(inv, weights=B[foot] * (xs + 0.5)) / np.where(wsum > 0, wsum, 1)
+            cy_t = np.bincount(inv, weights=B[foot] * (ys + 0.5)) / np.where(wsum > 0, wsum, 1)
+            other = ~np.isin(keys, listed) & (totals >= a.neighbour_min_photons) & (totals > 0)
+            cen = np.concatenate([np.column_stack([m["xyzcal.px.0"][rows_here], m["xyzcal.px.1"][rows_here]]),
+                                  np.column_stack([cx_t[other], cy_t[other]])])
+            owner_row = np.concatenate([rows_here, np.full(other.sum(), -1)])
+            tree = cKDTree(cen)
         for j in rows_here:
             k = hkl_key(*hkl[j])
             x0, x1, y0, y1 = bb[j]
@@ -129,6 +142,27 @@ def measure_shoeboxes(a):
                                foreign_valid_listed=Bw[foreign & valid & is_listed].sum() / i_true,
                                foreign_valid_unlisted=Bw[foreign & valid & ~is_listed].sum() / i_true,
                                frac_masked=1.0 - valid.mean())
+            if a.full_list_mask:
+                # nearest centroid over the full list; a centre q can win a pixel p only if
+                # |c_q - c_own| < 2 |p - c_own| <= 1.42 n for a centred box, so query 1.5 n
+                c_own = np.array([m["xyzcal.px.0"][j], m["xyzcal.px.1"][j]])
+                near = tree.query_ball_point(c_own, r=1.5 * max(x1 - x0, y1 - y0))
+                near = [q for q in near if owner_row[q] != j]
+                gy, gx = np.mgrid[y0:y1, x0:x1]
+                px, py = gx + 0.5, gy + 0.5
+                d_own = (px - c_own[0]) ** 2 + (py - c_own[1]) ** 2
+                d_min = np.full(Bw.shape, np.inf)
+                for q in near:
+                    d_min = np.minimum(d_min, (px - cen[q, 0]) ** 2 + (py - cen[q, 1]) ** 2)
+                keep = d_own <= d_min
+                if masks is not None and valid is not None:
+                    keep &= valid
+                is_listed = np.isin(kw, listed)
+                row.update(d=float(m["d"][j]), n_owners_near=len(near),
+                           capture_full=Bw[own & keep].sum() / i_true,
+                           foreign_full=Bw[foreign & keep].sum() / i_true,
+                           foreign_full_unlisted=Bw[foreign & keep & ~is_listed].sum() / i_true,
+                           frac_masked_full=1.0 - keep.mean())
             rows.append(row)
         print(f"shot {sh}: {len(rows):,} rows so far", flush=True)
     df = pd.DataFrame(rows)
@@ -137,7 +171,8 @@ def measure_shoeboxes(a):
     df["bin"] = pd.cut(df.i_true, EDGES, right=False)
     with pd.option_context("display.width", 250):
         cols = [c for c in ("capture_box", "foreign_box", "capture_valid", "foreign_valid",
-                            "foreign_valid_listed", "foreign_valid_unlisted") if c in df]
+                            "foreign_valid_listed", "foreign_valid_unlisted", "capture_full", "foreign_full",
+                            "foreign_full_unlisted", "frac_masked_full") if c in df]
         print(df.groupby("bin", observed=True)[cols].median().round(4).to_string())
         print("mean, rows with i_true >= 30:")
         print(df.loc[df.i_true >= 30, cols].mean().round(4).to_string())
@@ -239,6 +274,14 @@ def main():
                    help="with --shoebox-metadata: the set's masks.npy, adding the same on the valid pixels "
                         "(capture_valid, foreign_valid), foreign_valid split by whether the owner is itself "
                         "a shoebox on that image (listed) or not, and frac_masked")
+    m.add_argument("--full-list-mask", action="store_true",
+                   help="with --shoebox-metadata: also mask each box by nearest centroid over EVERY true "
+                        "reflection of the shot (shoeboxes at their predicted centroid, the rest at the true "
+                        "centroid), the mask a full prediction would give; adds d, capture_full, foreign_full, "
+                        "foreign_full_unlisted, frac_masked_full (default off)")
+    m.add_argument("--neighbour-min-photons", type=float, default=0.0,
+                   help="with --full-list-mask: only reflections with at least this many true photons own "
+                        "pixels besides the shoeboxes (default 0, all)")
     m.add_argument("--kernel", default=None, help="kernel.npy from the kernel subcommand (default: pre-PSF only)")
     m.add_argument("--sizes", type=int, nargs="+", default=[15, 21, 25, 31, 41])
     m.add_argument("--run", type=int, default=1)
