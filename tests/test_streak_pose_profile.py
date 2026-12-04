@@ -232,6 +232,7 @@ def test_3d_builds_through_the_factory_and_trains_profile_and_encoder():
     qp = model.surrogates["qp"]
     assert type(qp).__name__ == "StreakPoseProfile3D"
     assert qp.profile_shape == (D3, S3, S3)
+    model._build_optimizer()  # optimizer keys must match the parameters this surrogate has
     torch.manual_seed(0)
     counts = torch.poisson(torch.full((B, P3), 2.0))
     counts[:, S3 * S3 + (S3 * S3) // 2] += 300.0

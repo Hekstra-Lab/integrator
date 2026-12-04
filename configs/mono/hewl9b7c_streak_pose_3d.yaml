@@ -55,7 +55,6 @@ encoders:
 optimizer:
   lr: 0.001
   weight_decay: 0.0
-  decoder_weight_decay: 0.0
   lr_schedule: null
   warmup_epochs: 5
   lr_min: 1.0e-05
