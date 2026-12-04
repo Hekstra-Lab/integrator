@@ -1131,7 +1131,7 @@ Figures: `docs/figures/sim/svaemerge/sim_svaemerge_studentt_stats_mos005_pc_m0_d
 ### What sets the first-bin CC½
 
 In one image split of the $G(\lambda)$ $P$ $d^2$ arm, bin 1 has Pearson CC½ 0.565 over 2,543 reflections, 0.901 without the one reflection whose halves differ most, 0.962 without three, and 0.979 without ten; careless's B1 bin 1 is 0.944, 0.962 and 0.983 by the same removals.
-The three are $(0, 0, 22)$, $(0, 9, 9)$ and $(0, 7, 14)$, each with one observation whose shoebox holds a reflection missing from the shoebox list, on the same central line and 8–14 px away:
+The three are $(0, 0, 22)$, $(0, 9, 9)$ and $(0, 7, 14)$, each with one observation whose shoebox holds a reflection missing from the shoebox list and a multiple of the same primitive vector, i.e. a harmonic: laue-dials' predicted centroid lies 0.2–1.9 px from that harmonic's true centroid, and 7–14 px from the listed reflection's own true photons (the table below, and "Unlisted reflections under a full-list mask"):
 
 | image | listed | its $I_\mathrm{true}$ | joint $J$ / B1 $i_\mathrm{rb}$ / laue.integrate sum | unlisted neighbour | its $I_\mathrm{true}$ |
 |---|---|---|---|---|---|
@@ -1143,3 +1143,20 @@ The three are $(0, 0, 22)$, $(0, 9, 9)$ and $(0, 7, 14)$, each with one observat
 The three integrators measure the same contaminated value, so the observations careless merged carry the same error.
 careless nevertheless returns $(0, 0, 22)$ at 1.0 and 0.5 in its two halves (its units; about 640 and 320 of ours against $k I_\mathrm{true} = 617$) from one observation each, where the contaminated observation implies about 157: with a Student-$t$ likelihood the penalty on the residual grows as $\log r^2$, the Wilson prior's linearly in $I$, and the posterior goes to the prior.
 The rb merge has no prior, and with one or two observations per half the Student-$t$ weights have no mates to compare against, so the contaminated value is merged at full weight; in intensity, bin 1's CC with the truth is 0.816 for the merged value.
+
+### Unlisted reflections under a full-list mask
+
+`window_capture.py measure --shoebox-metadata --masks --full-list-mask` (cf7e3f0a) recomputes each shoebox's nearest-centroid mask over every true reflection of the shot, the shoeboxes at their predicted centroids and every other reflection at its true centroid, which is the mask a full prediction would give; it reports the photons left on the valid pixels.
+mos005, `pc_m0_default_25_merge`, all 225,085 shoeboxes with true photons, 180 shots:
+
+| shoeboxes whose valid pixels hold unlisted reflections' photons | current mask | full-list mask |
+|---|---|---|
+| more than $0.1 I_\mathrm{true}$ | 8,041 | 1,279 |
+| more than $I_\mathrm{true}$ | 2,508 | 384 |
+| more than 1,000 photons | 20 | 11 |
+| total unlisted photons on valid pixels | 259,978 | 62,864 |
+
+- The current mask's 8,041 rise toward high resolution: 42 in the lowest-resolution tenth ($d > 3.62$ Å), 2,176 in the highest ($d < 1.79$ Å), about 21,000 photons per tenth except the first (108,528).
+- 116 shoeboxes hold an unlisted harmonic of the listed reflection (the same primitive vector, another multiple) whose true centroid is within 3 px of the predicted centroid; in 88 its photons exceed $I_\mathrm{true}$. laue-dials gives all of them `n_harmonics` 1. They hold 54,757 of the 62,864 photons the full-list mask leaves, which it cannot remove because the two reflections share the pixels: under it $(0, 0, 22)$ keeps 22,223 of $(0, 0, 24)$'s 43,909 photons and loses all of its own.
+- Cost in own photons on valid pixels, `capture_valid` → `capture_full`: 0.9934 → 0.9862 for $I_\mathrm{true} < 10$ (1,289 of 38,640 lose more than 5%), 0.9986 → 0.9976 above 1,000; masked pixels 2.8% → 8.3% and 2.1% → 3.5%.
+- Unlisted reflections that are not harmonics are a high-resolution, low-photon problem the full-list mask removes; the first-bin outliers are harmonic overlaps, which need the observation modelled as a sum over its harmonics or removed.
