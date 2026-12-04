@@ -51,6 +51,9 @@ mkdir -p "$DEST"
 #                            (atom RMSD to the true 7LVC, sigma_A, k_sol)
 # svaemerge                  tidy_svaemerge.py over the svae_merging scale arms on
 #                            mos005 and careless's merges of the same shoeboxes
+# streak_pose                streak_pose_profile on mos005 and mos010: the profile
+#                            dumps (figdata_streak_pose) and the truth-joined
+#                            exports (scores_*_streak_pose, rb from *_rbmean), into streak_pose_<row>/
 want=("$@")
 [ ${#want[@]} -eq 0 ] && want=(mono scatter profile_shape profile_anisotropy dials_logs arm_metrics)
 
@@ -471,6 +474,21 @@ if has svaemerge; then
     --downstream $PF/figdata_default/downstream --out $F/tidy" || exit 1
   mkdir -p "$DEST/sim_svaemerge"
   scp -q "cannon:$F/tidy/*" "$DEST/sim_svaemerge/" && echo "svaemerge <- $F/tidy"
+fi
+
+if has streak_pose; then
+  for spec in mos005:mos005_pc_m0_default:pc_m0_default mos010:mos010_pc_default:pc_default; do
+    IFS=: read -r mos ds sc <<< "$spec"
+    PF=$S/sims/paper_full/$mos; F=$PF/figdata_streak_pose; run=${ds}_streak_pose
+    mkdir -p "$DEST/streak_pose_$mos"
+    scp -q "cannon:$F/profile_truth_examples_$run.npz" "cannon:$F/profile_fit_vs_truth_$run.csv" \
+      "cannon:$F/background_vs_truth_$run.csv" "$DEST/streak_pose_$mos/" && echo "streak_pose_$mos <- $F"
+    # laue and the posterior mean from the first scoring; streak_pose_rb from the rb_profile=mean export
+    # (scores_*_rbmean), as the other poly arms export it; the rb_profile=samples rows are dropped
+    ssh cannon "{ grep -v '^streak_pose_rb,' $PF/scores_${sc}_streak_pose/joined.csv; tail -n +2 $PF/scores_${sc}_streak_pose_rbmean/joined.csv; } | gzip -c" \
+      > "$DEST/streak_pose_$mos/sim_truth_joined_streak_pose.csv.gz" \
+      && echo "streak_pose_$mos <- $PF/scores_${sc}_streak_pose{,_rbmean}/joined.csv"
+  done
 fi
 
 ls -la "$DEST"

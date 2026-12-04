@@ -67,6 +67,8 @@ EXTRA_METHODS = {
     # svae_refinement: geom_both with the sigma_A prior of an atomic model (2026-12)
     "svaeref": ("svae\\_refinement, $B$ fixed", "svaeref_rb"),
     "svaeref_isoB": ("svae\\_refinement, $B$ refined", "svaeref_isoB_rb"),
+    # streak_pose_profile: streak_kmix_pose_profile rewritten, one pose per Monte Carlo sample (2026-12)
+    "streak_pose": ("streak\\_pose", "streak_pose_rb"),
 }
 ROWS = (("c2", "median $\\cos^2(p, p_\\mathrm{true})$", 1.0, (0.0, 1.05)),
         ("kappa_median", "median $\\kappa = \\sum p\\,p_\\mathrm{true} / \\sum p^2$", 1.0, (0.3, 1.3)))

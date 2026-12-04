@@ -57,7 +57,7 @@ if [ ${#want[@]} -eq 0 ]; then
   if [ -n "$TEMPLATE" ]; then
     want=(ccsym pdz2 refine basis basiscmp cost)
   else
-    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050 simpresent simcomet simgeneration simrefine simpose simsvaemerge)
+    want=(shoebox loss wilson basis basiscmp cost scatter merging peaks spectrum careless ccsym pdz2 refine shape patch arms simsampling simimage simtruth simshoebox simtruthpc simprofile simcmp simsbc simprior simcrps simprofcmp hewl1118profiles simmosaic simtruth025 simtruth025b simtruth005 simtruth010 simtruth010b simtruth050 simtruth050b simbias simefficiency simkmixtrain simasym simmosaiccc simwindow simwindow050 simpresent simcomet simgeneration simrefine simpose simsvaemerge simstreakpose)
   fi
 fi
 has() { printf '%s\n' "${want[@]}" | grep -qx "$1"; }
@@ -367,6 +367,27 @@ if has simpose && [ -f "$DATA/pose_mos010/downstream_refine.csv" ]; then
     "${ADD[@]}" --methods t0,b1,pose --diff-from t0 --out pose/profile_efficiency_pose_minus_t0
   step simpose "${PY[@]}" scripts/figures/fig_sim_mosaic_refinement.py --methods laue_integrate,t0_rb,pose_rb \
     --add "$DATA/pose_mos005/downstream_refine.csv" --add "$DATA/pose_mos010/downstream_refine.csv" --mosaics 0.05,0.10 --presentation --out-dir $PO --out refinement_pose
+fi
+
+if has simstreakpose && [ -f "$DATA/streak_pose_mos010/profile_fit_vs_truth_mos010_pc_default_streak_pose.csv" ]; then
+  # streak_pose_profile beside streak_kmix_pose_profile and T0 on mos005 and mos010 (streak_pose_<row>/ from pull_figdata.sh streak_pose)
+  PO=docs/figures/sim/pose
+  for spec in "mos005 mos005_pc_m0_default mos005" "mos010 mos010_pc_default mos010_default"; do set -- $spec
+    E=("$DATA/pose_$1/profile_truth_examples_$2_pose.npz" "$DATA/streak_pose_$1/profile_truth_examples_$2_streak_pose.npz")
+    step simstreakpose "${PY[@]}" scripts/figures/fig_profile_truth_examples.py --data "$DATA/profile_truth_examples_$2.npz" --extra "${E[@]}" \
+      --minimal --minimal-arms "laue_integrate=laue-dials,t0=geometry profile,pose=pose profile,streak_pose=streak_pose profile" --tag streak_pose
+    step simstreakpose "${PY[@]}" scripts/figures/fig_profile_truth_examples.py --data "$DATA/profile_truth_examples_$2.npz" --extra "${E[@]}" \
+      --minimal --minimal-arms "laue_integrate=laue-dials,pose=pose profile,streak_pose=streak_pose profile" --minimal-diff "pose,streak_pose,streak_pose − pose" --tag streak_pose_diff
+    step simstreakpose "${PY[@]}" scripts/figures/fig_sim_truth_scatter.py --src "$DATA/sim_truth_joined_$3_pc.csv.gz" \
+      --extra-src "$DATA/pose_$1/sim_truth_joined_pose.csv.gz" "$DATA/streak_pose_$1/sim_truth_joined_streak_pose.csv.gz" \
+      --psf-fraction 0 --methods laue_integrate,t0_rb,pose_rb,streak_pose_rb --presentation --out-dir $PO --tag streak_pose
+  done
+  ADD=(--add "$DATA/pose_mos005/profile_fit_vs_truth_mos005_pc_m0_default_pose.csv" --add "$DATA/pose_mos010/profile_fit_vs_truth_mos010_pc_default_pose.csv"
+       --add "$DATA/streak_pose_mos005/profile_fit_vs_truth_mos005_pc_m0_default_streak_pose.csv" --add "$DATA/streak_pose_mos010/profile_fit_vs_truth_mos010_pc_default_streak_pose.csv")
+  step simstreakpose "${PY[@]}" scripts/figures/fig_sim_profile_efficiency.py --set "mosaic 0.05°=mos005_pc_m0_default" --set "mosaic 0.10°=mos010_pc_default" \
+    "${ADD[@]}" --methods laue_integrate,t0,pose,streak_pose --out pose/profile_efficiency_streak_pose
+  step simstreakpose "${PY[@]}" scripts/figures/fig_sim_profile_efficiency.py --set "mosaic 0.05°=mos005_pc_m0_default" --set "mosaic 0.10°=mos010_pc_default" \
+    "${ADD[@]}" --methods t0,pose,streak_pose --diff-from pose --out pose/profile_efficiency_streak_pose_minus_pose
 fi
 if has simcomet && [ -f "$C/profile_truth_examples_mos025_pc_m0_default41_comet.npz" ]; then
   T="$DATA/profile_truth_examples_mos025_pc_m0_default41.npz"

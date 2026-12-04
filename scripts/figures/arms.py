@@ -138,6 +138,9 @@ PRESENTATION = {
     "pose_rb": "pose profile",
     "pose_posterior": "pose profile",
     "pose": "pose profile",
+    "streak_pose_rb": "streak_pose profile",
+    "streak_pose_posterior": "streak_pose profile",
+    "streak_pose": "streak_pose profile",
 }
 PRESENTATION_METHODS = ("laue_integrate", "svae_bg_rb", "t0_rb")
 
