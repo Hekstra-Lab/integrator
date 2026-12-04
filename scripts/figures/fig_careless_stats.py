@@ -501,8 +501,17 @@ def draw(df: pl.DataFrame, out_dir: Path, dataset: str, prefix: str) -> int:
         cell.set_xticks([])
         cell.set_yticks([])
         cell.set_axis_off()
-        cell.legend(*handles, loc="center", frameon=True,
-                    ncols=1 if len(handles[1]) <= 6 else 2)
+        if len(handles[1]) <= 6:
+            cell.legend(*handles, loc="center", frameon=True, ncols=1)
+        else:
+            # a long legend in two columns is wider than one cell, and the
+            # constrained layout then shrank every column to make room
+            # (seven arms on 4 panels, 2026-12-03): one column, anchored at
+            # the cell's left edge, out of the layout, running into the empty
+            # cells to its right
+            leg = cell.legend(*handles, loc="center left", bbox_to_anchor=(0.0, 0.5),
+                              frameon=True, ncols=1)
+            leg.set_in_layout(False)
         for ax in spare[1:]:
             ax.set_visible(False)
     else:

@@ -98,7 +98,9 @@ def main() -> None:
         ax[5].hist2d(x, y, bins=120, range=[[lo, hi], [lo, hi]], cmap=figstyle.cmap(), cmin=1)
         ax[5].plot([lo, hi], [lo, hi], **ref)
         ax[5].set_xlabel("$\\log_{10} F_\\mathrm{true}$")
-        ax[5].set_ylabel(f"$\\log_{{10}} F'$, {LABEL.get(hist_method, arm_label(hist_method))}")
+        name = LABEL.get(hist_method, arm_label(hist_method))
+        # a long arm name goes on its own line, or the label runs into the panel above
+        ax[5].set_ylabel(f"$\\log_{{10}} F'$,{chr(10) if len(name) > 30 else ' '}{name}")
     else:
         # no per-reflection table: the spare cell holds the legend, off the data
         ax[5].axis("off")

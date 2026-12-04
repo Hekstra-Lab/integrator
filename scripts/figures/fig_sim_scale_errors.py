@@ -73,7 +73,10 @@ def main() -> None:
     truth = t.filter(method="truth")
     t = t.filter(pl.col("method") != "truth")
     present = set(t["method"].to_list())
-    methods = [m for m in ORDER if m in present] + sorted(present - set(ORDER))
+    # the scale arms only: a Student-t export (svaemerge_<arm>_t<nu>_rb) has its parent's
+    # trained scale and differs in the merge, so its scale rows repeat the parent's
+    methods = [m for m in ORDER if m in present] + sorted(m for m in present - set(ORDER)
+                                                         if not re.search(r"_t[0-9]+_rb$", m))
     col = colours(methods)
 
     fig, ax = plt.subplots(2, 2, figsize=figstyle.figsize("full", aspect=0.75), layout="constrained")
