@@ -1127,3 +1127,19 @@ Figures: `docs/figures/sim/svaemerge/sim_svaemerge_studentt_stats_mos005_pc_m0_d
 - R-free moves by at most 0.0014, below the 0.005 spread between trainings of one configuration. F and I agree to 0.0007 in every row.
 - The mean peak rises by 0.11 ($d^2$) and 0.43 (MLP) at $\nu = 4$; with one training neither is resolved.
 - The first-bin CC½ changes by at most 0.011 at either $\nu$, while the CC with the truth in that shell rises. The half-dataset Pearson value in that bin is therefore not set by the observations the Student-$t$ weights detect.
+
+### What sets the first-bin CC½
+
+In one image split of the $G(\lambda)$ $P$ $d^2$ arm, bin 1 has Pearson CC½ 0.565 over 2,543 reflections, 0.901 without the one reflection whose halves differ most, 0.962 without three, and 0.979 without ten; careless's B1 bin 1 is 0.944, 0.962 and 0.983 by the same removals.
+The three are $(0, 0, 22)$, $(0, 9, 9)$ and $(0, 7, 14)$, each with one observation whose shoebox holds a reflection missing from the shoebox list, on the same central line and 8–14 px away:
+
+| image | listed | its $I_\mathrm{true}$ | joint $J$ / B1 $i_\mathrm{rb}$ / laue.integrate sum | unlisted neighbour | its $I_\mathrm{true}$ |
+|---|---|---|---|---|---|
+| 13 | $(0, 0, 22)$, 1.111 Å | 0.012 | 43,568 / 44,226 / 44,095 | $(0, 0, 24)$, 1.042 Å | 43,909 |
+| 113 | $(0, 9, \bar 9)$, 1.095 Å | 0.18 | 15,309 / 15,309 / 15,430 | $(0, 10, \overline{10})$, 1.043 Å | 15,007 |
+| 133 | $(0, 7, \overline{14})$, 1.162 Å | 12.2 | 5,749 / 5,643 / 5,780 | $(0, 8, \overline{16})$, 1.040 Å | 5,500 |
+| 57 | $(0, 8, 16)$, 1.129 Å | 19.5 | 3,960 / 3,913 / 3,951 | $(0, 9, 18)$, 1.048 Å | 3,574 |
+
+The three integrators measure the same contaminated value, so the observations careless merged carry the same error.
+careless nevertheless returns $(0, 0, 22)$ at 1.0 and 0.5 in its two halves (its units; about 640 and 320 of ours against $k I_\mathrm{true} = 617$) from one observation each, where the contaminated observation implies about 157: with a Student-$t$ likelihood the penalty on the residual grows as $\log r^2$, the Wilson prior's linearly in $I$, and the posterior goes to the prior.
+The rb merge has no prior, and with one or two observations per half the Student-$t$ weights have no mates to compare against, so the contaminated value is merged at full weight; in intensity, bin 1's CC with the truth is 0.816 for the merged value.
