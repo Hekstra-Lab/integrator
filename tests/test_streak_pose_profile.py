@@ -4,7 +4,7 @@ Pins: registered; with `streak_kmix_pose_profile`'s parameters mapped across
 (bias = theta0 + bias, pose heads stacked) the profile at any pose z is the
 same; at initialisation the KL is 0 and the mean profile is the z = 0 profile;
 the KL is the closed form against N(0, I); `zp` carries one profile per Monte
-Carlo sample; the two configs build through `construct_integrator`, and one
+Carlo sample; the three configs (mos005, mos010, hewl1118) build through `construct_integrator`, and one
 backward step reaches every parameter of the profile model and the profile
 encoder.
 """
@@ -106,10 +106,13 @@ def test_kl_is_the_closed_form(batch):
     assert float(out.kl.min()) > 0
 
 
-@pytest.mark.parametrize("name", ["mos005_m0_default_streak_pose", "mos010_default_streak_pose"])
-def test_builds_through_the_factory_and_trains_profile_and_encoder(name, batch):
+@pytest.mark.parametrize(
+    "path",
+    [CFG / "mos005_m0_default_streak_pose.yaml", CFG / "mos010_default_streak_pose.yaml", ROOT / "configs" / "poly" / "hewl1118_streak_pose.yaml"],
+    ids=lambda p: p.stem,
+)
+def test_builds_through_the_factory_and_trains_profile_and_encoder(path, batch):
     yaml = pytest.importorskip("yaml")
-    path = CFG / f"{name}.yaml"
     assert path.is_file(), path
     model = construct_integrator(yaml.safe_load(path.read_text())).train()
     qp = model.surrogates["qp"]
