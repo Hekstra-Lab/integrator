@@ -21,7 +21,12 @@ combination of
   after the atom step;
 
 then a_g = Sum w y R / Sum w R^2 with w = 1 / (v + var R) over the group's observations
-with a reference, and log k_g += log a_g (clipped to +-1 per update). lambda = 0 is
+with a reference, and log k_g += log a_g (clipped to +-1 per update). With
+`scale_group_prior_sd` = tau > 0, log k_g ~ N(0, tau^2) a priori: the updated estimate
+m_g = log k_g + log a_g, of variance s_g^2 = 1 / (a_g^2 Sum w R^2), is replaced by its
+posterior mean m_g tau^2 / (tau^2 + s_g^2). The observations are divided by the current
+k_g, so m_g is an estimate from all the data and the shrinkage does not compound over
+updates. lambda = 0 is
 scaling from redundancy alone, so that run is merge-then-refine on the same network and
 schedule; lambda = 1 adds the atoms at their own precision. Free reflections never
 enter T, so they take no part in setting any k_g through the atoms.
@@ -60,6 +65,9 @@ class SVAEPixelScaleFeedbackIntegrator(SVAEPixelCollapsedRefinementIntegrator):
         self.scale_group_start_epoch = int(cfg.scale_group_start_epoch)
         self.scale_group_every = max(int(cfg.scale_group_every), 1)
         self.scale_group_min_obs = int(cfg.scale_group_min_obs)
+        self.scale_group_prior_sd = float(getattr(cfg, "scale_group_prior_sd", 0.0))
+        if self.scale_group_prior_sd < 0:
+            raise ValueError("scale_group_prior_sd must be non-negative")
         self.register_buffer("group_log_scale", torch.zeros(n))
         # the atoms' reference per row of their reflection list, set after each atom step
         self._atom_ref: dict[str, np.ndarray] | None = None
@@ -139,7 +147,8 @@ class SVAEPixelScaleFeedbackIntegrator(SVAEPixelCollapsedRefinementIntegrator):
             asu_row=self._asu_to_row(data_dir), atom_ref=self._atom_ref,
             weight=self.scale_feedback_weight, min_obs=self.scale_group_min_obs,
         )
-        log_k = self.group_log_scale.double().cpu().numpy() + stats.pop("log_a")
+        log_k = shrink_log_scale(self.group_log_scale.double().cpu().numpy(), stats.pop("log_a"),
+                                 stats.pop("var_log_a"), self.scale_group_prior_sd)
         log_k -= log_k.mean()
         self.group_log_scale.copy_(torch.as_tensor(log_k, dtype=self.group_log_scale.dtype))
         if "true_group_scale" in t:
@@ -204,6 +213,20 @@ def group_scale_step(y, v, asu, group, n_groups, asu_row, atom_ref, weight, min_
     upd = (cnt >= min_obs) & (den > 0) & (num > 0)
     log_a = np.zeros(n_groups)
     log_a[upd] = np.clip(np.log(num[upd] / den[upd]), -clip, clip)
-    return {"log_a": log_a, "groups_updated": int(upd.sum()),
+    var_log_a = np.full(n_groups, np.inf)
+    var_log_a[upd] = 1.0 / (den[upd] * np.exp(2.0 * log_a[upd]))
+    return {"log_a": log_a, "var_log_a": var_log_a, "groups_updated": int(upd.sum()),
             "frac_obs_with_mates": float((p_m > 0).mean()), "frac_obs_with_atoms": float((p_a > 0).mean()),
             "rms_log_a": float(log_a[upd].std()) if upd.any() else 0.0}
+
+
+def shrink_log_scale(log_k, log_a, var_log_a, prior_sd) -> np.ndarray:
+    """log k + log a, replaced for updated groups by its posterior mean under log k ~ N(0, prior_sd^2)."""
+    m = np.asarray(log_k, float) + np.asarray(log_a, float)
+    if prior_sd <= 0:
+        return m
+    v = np.asarray(var_log_a, float)
+    upd = np.isfinite(v)
+    out = m.copy()
+    out[upd] = m[upd] * prior_sd**2 / (prior_sd**2 + v[upd])
+    return out

@@ -955,11 +955,14 @@ class IntegratorCfg:
     # atoms' sigma_A prediction with precision weight `scale_feedback_weight` (0: scaling
     # from redundancy alone, the merge-then-refine control). Groups with fewer than
     # `scale_group_min_obs` usable observations keep their scale.
+    # `scale_group_prior_sd` > 0 puts a N(0, sd^2) prior on each log group scale and takes
+    # its posterior mean given the update's estimate (0: no prior, the plain estimate).
     n_scale_groups: int = 0
     scale_feedback_weight: float = 0.0
     scale_group_start_epoch: int = 1
     scale_group_every: int = 1
     scale_group_min_obs: int = 3
+    scale_group_prior_sd: float = 0.0
 
     def __post_init__(self):
         if self.data_dim not in ("2d", "3d"):

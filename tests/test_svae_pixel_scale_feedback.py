@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_svae_pixel_collapsed_refinement import _cfg as _collapsed_cfg  # noqa: E402
 from test_svae_pixel_refinement import _batch_with_hkl  # noqa: E402
 
-from integrator.model.scaling.svae_pixel_scale_feedback import group_scale_step  # noqa: E402
+from integrator.model.scaling.svae_pixel_scale_feedback import group_scale_step, shrink_log_scale  # noqa: E402
 from integrator.utils.factory_utils import construct_integrator  # noqa: E402
 
 
@@ -102,3 +102,13 @@ def test_mates_alone_move_group_scales_toward_the_truth():
         log_s -= log_s.mean()
     err = log_s - log_k
     assert np.std(err - err.mean()) < 0.05
+
+
+def test_prior_off_is_the_plain_update_and_on_shrinks_by_precision():
+    log_k, log_a = np.array([0.1, -0.2, 0.3]), np.array([0.2, 0.1, 0.0])
+    var = np.array([0.01, 1.0, np.inf])
+    assert np.array_equal(shrink_log_scale(log_k, log_a, var, 0.0), log_k + log_a)
+    got = shrink_log_scale(log_k, log_a, var, 0.5)
+    assert np.allclose(got[:2], (log_k + log_a)[:2] * 0.25 / (0.25 + var[:2]))
+    assert got[2] == log_k[2]  # a group without an update keeps its scale
+
