@@ -1096,6 +1096,34 @@ In both cases the halves share the trained model (here profile, background and s
 | joint, MLP$(\lambda, x, y)$ $P$ $d^2$ | 0.572 / 0.955 / 0.753 | 0.979 |
 
 - In the outer bin the joint $d^2$ arms equal B1 (0.857 against 0.855).
-- The first-bin Pearson value is set by a few reflections: Spearman is 0.98 there for every arm. They are observations contaminated by reflections outside the shoebox list, such as image 133 of $(0, 7, \bar{14})$ above, which the export's Gaussian GLS averages in at full weight; careless's Student-$t$ likelihood down-weights them. In that shell $\eta^2 x_h^2$ dominates $v$, so the weights are nearly equal across the mates.
+- The first-bin Pearson value is set by a few reflections: Spearman is 0.98 there for every arm. They were attributed to observations contaminated by reflections outside the shoebox list, such as image 133 of $(0, 7, \bar{14})$ above, which the export's Gaussian GLS averages in at full weight. The Student-$t$ merge below down-weights such observations and leaves this value where it was, so that attribution does not account for it.
 - The first bin also extends to 49.5 Å here against 28.2 Å in careless's, from 4 observations beyond 28.2 Å.
 - CCanom is 0.0 ± 0.05 beyond the first two bins for every merge, careless included; it does not separate the arms on this data.
+
+### The rb merge with a Student-$t$ likelihood
+
+`merged_rb.merge(student_t_dof=ν)` (`pred.py --merged-rb-student-t-dof`, `run_pipeline.py --merged-rb-student-t-dof`, exported as `merged_rb_t<ν>.mtz`) replaces the GLS by iteratively reweighted least squares under a Student-$t$ likelihood with the export's variance $v_i$ as scale.
+Each observation's weight is $u_i = (\nu + 1)/(\nu + r_i^2)$, with $r_i^2 = (y_i - x_{h,-i})^2/(v_i + 1/W_{h,-i})$ the residual against the merge of its mates; a reflection measured once keeps $u = 1$.
+$\sigma_h^2 = 1/\sum_i u_i/v_i$, and $\eta$ is fitted with $v_i/u_i$ in place of $v_i$.
+Tested in `tests/test_merged_rb.py` (contaminated observations down-weighted; calibrated on clean data; a single observation at full weight).
+careless uses $\nu = 64$.
+The trained models are those of the GLS rows; only the merge differs.
+One training per arm, refined on F and I with the pinned flags:
+
+| scale | merge | obs. with $u < 0.5$ | R-free F / I | mean S/Mn peak | CC F after $k,B$, all / lowest shell | CC I | CC dano | CC½ Pearson, bin 1 / 10 |
+|---|---|---|---|---|---|---|---|---|
+| $G(\lambda)$ $P$ $d^2$ | GLS | | 0.1026 / 0.1033 | 2.92 | 0.987 / 0.962 | 0.896 | 0.185 | 0.607 / 0.857 |
+| $G(\lambda)$ $P$ $d^2$ | $t$, $\nu = 64$ | 44 | 0.1017 / 0.1019 | 2.95 | 0.989 / 0.971 | 0.907 | 0.187 | 0.596 / 0.857 |
+| $G(\lambda)$ $P$ $d^2$ | $t$, $\nu = 4$ | 5,811 | 0.1025 / 0.1020 | 3.03 | 0.990 / 0.976 | 0.914 | 0.189 | 0.604 / 0.855 |
+| `LaueMLPScale` | GLS | | 0.0960 / 0.0958 | 3.35 | 0.968 / 0.926 | 0.754 | 0.217 | 0.552 / 0.832 |
+| `LaueMLPScale` | $t$, $\nu = 64$ | 36 | 0.0950 / 0.0950 | 3.40 | 0.972 / 0.936 | 0.763 | 0.225 | 0.560 / 0.833 |
+| `LaueMLPScale` | $t$, $\nu = 4$ | 4,993 | 0.0950 / 0.0949 | 3.78 | 0.976 / 0.949 | 0.820 | 0.250 | 0.562 / 0.832 |
+| careless, B1 $i_\mathrm{rb}$ | $t$, $\nu = 64$ | | 0.1119 | 2.15 | 0.944 / 0.862 | 0.810 | 0.128 | 0.966 / 0.855 |
+
+225,098 observations; CC½ is the mean of 3 image-half splits, with the weights refitted within each half.
+Figures: `docs/figures/sim/svaemerge/sim_svaemerge_studentt_stats_mos005_pc_m0_default`, `docs/figures/sim/sim_merged_vs_truth_mos005_pc_m0_default_svaemerge_studentt`.
+
+- Against the truth, $\nu = 4$ raises CC F after $k,B$ in the lowest shell by 0.014 ($d^2$) and 0.023 (MLP), CC I by 0.018 and 0.066, and CC dano by 0.004 and 0.033. In shells 1–9 the $d^2$ arm's raw CC F changes by at most 0.0013.
+- R-free moves by at most 0.0014, below the 0.005 spread between trainings of one configuration. F and I agree to 0.0007 in every row.
+- The mean peak rises by 0.11 ($d^2$) and 0.43 (MLP) at $\nu = 4$; with one training neither is resolved.
+- The first-bin CC½ changes by at most 0.011 at either $\nu$, while the CC with the truth in that shell rises. The half-dataset Pearson value in that bin is therefore not set by the observations the Student-$t$ weights detect.
