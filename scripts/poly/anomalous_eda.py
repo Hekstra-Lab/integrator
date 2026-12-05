@@ -207,9 +207,16 @@ def obs(args) -> None:
 
     p = rs.read_mtz(str(args.predictions)).reset_index()
     ap, ip = rs.utils.hkl_to_asu(p[["H", "K", "L"]].to_numpy().astype(int), sg)
+    # careless numbers the images it was given 0..n-1 in order; laue-dials' image numbers have gaps (hewl_1118:
+    # 992 images over 0-999), so image_id is the RANK of our image number, and an offset matches only the images
+    # before the first gap (13.7% of rows on hewl_1118). Map by rank when the counts agree, else try offsets.
+    ours_imgs = np.unique(t["img"].to_numpy())
+    cid = p["image_id"].to_numpy().astype(np.int64)
+    candidates = {"rank": ours_imgs[cid]} if cid.max() + 1 == len(ours_imgs) else {}
+    candidates.update({f"+{o}": cid + o for o in (0, 1)})
     best = None
-    for off in (0, 1):
-        P = pl.DataFrame({"img": p["image_id"].to_numpy().astype(np.int64) + off, "Ha": ap[:, 0], "Ka": ap[:, 1],
+    for off, img in candidates.items():
+        P = pl.DataFrame({"img": img, "Ha": ap[:, 0], "Ka": ap[:, 1],
                           "La": ap[:, 2], "sign": ip % 2, "Iobs": p["Iobs"].to_numpy().astype(float),
                           "SigIobs": p["SigIobs"].to_numpy().astype(float), "Scale": p["Scale"].to_numpy().astype(float),
                           "pi": np.arange(len(p))})
@@ -220,7 +227,7 @@ def obs(args) -> None:
         if best is None or j.height > best[1].height:
             best = (off, j)
     off, j = best
-    print(f"careless predictions: {len(p)} rows; {j.height} matched one-to-one to the rb table (image_id + {off})")
+    print(f"careless predictions: {len(p)} rows; {j.height} matched one-to-one to the rb table (image map {off})")
     j = j.filter((pl.col("scale") > 0) & (pl.col("Scale") > 0))
 
     # ---- scale disagreement
