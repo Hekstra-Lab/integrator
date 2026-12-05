@@ -185,6 +185,57 @@ def square(vec, shape) -> np.ndarray:
     return vec.reshape(1, -1)
 
 
+def depth_of(vec_size: int, shape) -> int:
+    """Frames in a flat shoebox of `vec_size` pixels on an (h, w) image; 1 for a 2D box."""
+    h, w = int(shape[0]), int(shape[1])
+    if h and w and vec_size > h * w and vec_size % (h * w) == 0:
+        return vec_size // (h * w)
+    return 1
+
+
+def draw_arm_frames(blob, arm, out_dir: Path, prefix: str, depth: int) -> Path | None:
+    """A (D, h, w) shoebox: one panel per frame for counts, profile and gate.
+
+    The frames of one reflection and one quantity share a colour scale, so
+    the panels show how the counts and the profile mass divide over the
+    frames, which a per-panel scale would hide.
+    """
+    counts = blob[f"{arm}_ex_counts"]
+    profile = blob[f"{arm}_ex_profile"]
+    gate = blob.get(f"{arm}_ex_gate")
+    h, w = (int(v) for v in blob[f"{arm}_shape"][:2])
+    d = blob.get(f"{arm}_ex_d")
+    names = ["counts", "profile"] + (["signal prob"] if gate is not None else [])
+    stacks = [counts, profile] + ([gate] if gate is not None else [])
+    n = counts.shape[0]
+    cols = depth * len(names)
+    fig, axes = plt.subplots(
+        n, cols, squeeze=False, layout="constrained",
+        figsize=figstyle().figsize("full", aspect=0.95 * n / cols),
+    )
+    for i in range(n):
+        for q, (name, arr) in enumerate(zip(names, stacks)):
+            vol = arr[i].reshape(depth, h, w)
+            lo, hi = (0.0, 1.0) if name == "signal prob" else (float(vol.min()), float(vol.max()))
+            for f in range(depth):
+                ax = axes[i][q * depth + f]
+                ax.imshow(vol[f], cmap=figstyle().cmap(), vmin=lo, vmax=hi, interpolation="nearest")
+                ax.set_xticks([])
+                ax.set_yticks([])
+                if i == 0:
+                    ax.set_title(f"{name}\nframe {f}", fontsize="x-small")
+                if name == "profile":
+                    ax.text(0.03, 0.97, f"{float(vol[f].sum()):.2f}", transform=ax.transAxes,
+                            ha="left", va="top", fontsize="xx-small", color="black")
+        label = f"{float(d[i]):.2f}" + r" \AA" if d is not None and i < len(d) else ""
+        label += f"\n{float(counts[i].sum()):.0f} counts"
+        axes[i][0].set_ylabel(label, fontsize="x-small")
+    path = out_dir / f"{prefix}_{arm}_frames"
+    figstyle().save(fig, path)
+    plt.close(fig)
+    return path
+
+
 def draw_arm(blob, arm, out_dir: Path, prefix: str) -> Path | None:
     counts = blob.get(f"{arm}_ex_counts")
     profile = blob.get(f"{arm}_ex_profile")
@@ -194,6 +245,10 @@ def draw_arm(blob, arm, out_dir: Path, prefix: str) -> Path | None:
     if counts is None or profile is None:
         logger.warning("  %s: no examples stored", arm)
         return None
+
+    depth = depth_of(counts.shape[1], shape)
+    if depth > 1:
+        return draw_arm_frames(blob, arm, out_dir, prefix, depth)
 
     n = counts.shape[0]
     cols = 3 if gate is not None else 2
