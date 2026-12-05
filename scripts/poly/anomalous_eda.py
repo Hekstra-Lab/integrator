@@ -17,10 +17,24 @@ reflections every MTZ shares, it writes:
     cc_f           CC(F_obs, |F_calc|) over all common reflections of the shell
     f_ratio        mean F_obs / mean |F_calc|
 
+`obs` joins the rb export's per-observation table (`pred.py --write-merged-rb-obs`, refl_ids = row of the
+loader's reference file) to careless's `<base>_predictions_0.mtz` on (image, ASU index, Friedel sign, laue.integrate's
+I = careless's Iobs), as `scripts/sim_truth/score_merged_vs_truth.py` does, and writes:
+
+  - the scale disagreement e = log s_ours - log Scale_careless: its rms, the part left after removing each
+    Friedel-separate reflection's mean (the common mode I_h absorbs), the fraction of that part explained by
+    wavelength, image, resolution and detector position, and the Friedel-mate difference of its reflection means,
+    which is what a merge turns into a spurious Bijvoet difference (half of it in F);
+  - the per-observation intensities J_ours against Iobs, and their ratio against wavelength and resolution;
+  - a 2 x 2 factorial, {J_ours, Iobs} x {s_ours, Scale_careless}, each merged by the same inverse-variance mean
+    on the Friedel-separate index and scored as CC(DANO_I, |F_calc(+)|^2 - |F_calc(-)|^2) by shell.
+
 Usage (cluster, integrator-cuda-dev):
 
     python scripts/poly/anomalous_eda.py merged --pdb reference_data/9b7c.pdb --wavelength 1.1 \
         --mtz ours=<run>/merged_0.mtz careless=<config4>/_0.mtz --out anom_eda.csv
+    python scripts/poly/anomalous_eda.py obs --pdb reference_data/9b7c.pdb --obs <epoch>/merged_rb.obs.csv \
+        --reference <data_dir>/metadata_merge.pt --predictions <config4>/_predictions_0.mtz --out-prefix eda_
 """
 
 import argparse
@@ -153,6 +167,153 @@ def merged(args) -> None:
         print(f"wrote {args.out}")
 
 
+def shells_by_count(d: np.ndarray, n: int) -> np.ndarray:
+    edges = np.quantile(d, np.linspace(1, 0, n + 1))
+    edges[0], edges[-1] = np.inf, 0.0
+    return edges
+
+
+def explained(e: np.ndarray, groups: np.ndarray) -> float:
+    """Fraction of var(e) explained by the group means of `groups`."""
+    _, inv = np.unique(groups, return_inverse=True)
+    m = np.bincount(inv, weights=e) / np.bincount(inv)
+    return float(1.0 - np.var(e - m[inv]) / np.var(e))
+
+
+def group_mean(x: np.ndarray, g: np.ndarray, w: np.ndarray | None = None) -> np.ndarray:
+    w = np.ones_like(x) if w is None else w
+    return np.bincount(g, weights=w * x) / np.maximum(np.bincount(g, weights=w), 1e-300)
+
+
+def obs(args) -> None:
+    import torch
+
+    t = pl.read_csv(args.obs)
+    print(f"rb obs table: {t.height} rows, columns {t.columns}")
+    ref = torch.load(args.reference, weights_only=False)
+    keep = ["H", "K", "L", "image_num", "intensity.sum.value", "intensity.sum.variance", "xyzcal.px.0",
+            "xyzcal.px.1", "nonanom_id"]
+    md = pl.DataFrame({k.replace(".", "_"): ref[k].numpy() for k in keep}).with_row_index("refl_ids")
+    md = md.with_columns(pl.col("refl_ids").cast(pl.Int64))
+    t = t.with_columns(pl.col("refl_ids").cast(pl.Int64)).join(
+        md.drop("H", "K", "L", "image_num"), on="refl_ids", how="inner")
+    st = gemmi.read_structure(str(args.pdb))
+    sg = gemmi.SpaceGroup(st.spacegroup_hm)
+    hkl = t.select("H", "K", "L").to_numpy().astype(int)
+    a_hkl, isym = rs.utils.hkl_to_asu(hkl, sg)
+    t = t.with_columns(Ha=pl.Series(a_hkl[:, 0]), Ka=pl.Series(a_hkl[:, 1]), La=pl.Series(a_hkl[:, 2]),
+                       sign=pl.Series(isym % 2), centric=pl.Series(rs.utils.is_centric(a_hkl, sg)),
+                       img=pl.col("image_num").cast(pl.Int64))
+
+    p = rs.read_mtz(str(args.predictions)).reset_index()
+    ap, ip = rs.utils.hkl_to_asu(p[["H", "K", "L"]].to_numpy().astype(int), sg)
+    best = None
+    for off in (0, 1):
+        P = pl.DataFrame({"img": p["image_id"].to_numpy().astype(np.int64) + off, "Ha": ap[:, 0], "Ka": ap[:, 1],
+                          "La": ap[:, 2], "sign": ip % 2, "Iobs": p["Iobs"].to_numpy().astype(float),
+                          "SigIobs": p["SigIobs"].to_numpy().astype(float), "Scale": p["Scale"].to_numpy().astype(float),
+                          "pi": np.arange(len(p))})
+        same = (pl.col("Iobs") - pl.col("intensity_sum_value")).abs() <= 1e-4 * pl.col("Iobs").abs() + 1e-3
+        ac = t.filter(~pl.col("centric")).join(P, on=["img", "Ha", "Ka", "La", "sign"]).filter(same)
+        ce = t.filter(pl.col("centric")).join(P.drop("sign"), on=["img", "Ha", "Ka", "La"]).filter(same)
+        j = pl.concat([ac, ce], how="diagonal_relaxed").unique("pi", keep="first").unique("refl_ids", keep="first")
+        if best is None or j.height > best[1].height:
+            best = (off, j)
+    off, j = best
+    print(f"careless predictions: {len(p)} rows; {j.height} matched one-to-one to the rb table (image_id + {off})")
+    j = j.filter((pl.col("scale") > 0) & (pl.col("Scale") > 0))
+
+    # ---- scale disagreement
+    e = np.log(j["scale"].to_numpy()) - np.log(j["Scale"].to_numpy())
+    e = e - e.mean()
+    g = j["asu_id"].to_numpy().astype(np.int64)
+    ec = e - group_mean(e, g)[g]
+    lam = j["wavelength"].to_numpy()
+    d = j["d"].to_numpy()
+    x, y = j["xyzcal_px_0"].to_numpy(), j["xyzcal_px_1"].to_numpy()
+    q = lambda v, n: np.digitize(v, np.quantile(v, np.linspace(0, 1, n + 1)[1:-1]))  # noqa: E731
+    rows = [("rms e", float(np.sqrt(np.mean(e**2)))), ("rms e within reflection", float(np.sqrt(np.mean(ec**2)))),
+            ("CC(log s_ours, log Scale)", float(np.corrcoef(np.log(j["scale"]), np.log(j["Scale"]))[0, 1]))]
+    for name, grp in (("wavelength, 40 bins", q(lam, 40)), ("image", j["img"].to_numpy()),
+                      ("d, 20 bins", q(d, 20)), ("x, y, 8 x 8", q(x, 8) * 8 + q(y, 8)),
+                      ("image x wavelength 4", j["img"].to_numpy() * 4 + q(lam, 4))):
+        rows.append((f"within-reflection e explained by {name}", explained(ec, grp)))
+    # Friedel-mate difference of reflection-mean e, per acentric pooled pair
+    a = j.filter(~pl.col("centric")).with_columns(e=pl.Series(e[~j["centric"].to_numpy()]))
+    pm = (a.group_by("nonanom_id", "sign").agg(pl.col("e").mean(), pl.col("d").first())
+          .pivot(on="sign", index=["nonanom_id", "d"], values="e").drop_nulls())
+    de = (pm["1"] - pm["0"]).to_numpy()
+    rows.append(("rms Friedel-mate difference of mean e (spurious dI/I)", float(np.sqrt(np.mean(de**2)))))
+    sh = shells_by_count(pm["d"].to_numpy(), args.n_shells)
+    for k in range(args.n_shells):
+        m = (pm["d"].to_numpy() <= sh[k]) & (pm["d"].to_numpy() > sh[k + 1])
+        rows.append((f"  shell {k} d {pm['d'].to_numpy()[m].max():.2f}-{pm['d'].to_numpy()[m].min():.2f}: rms "
+                     f"Friedel-mate mean-e difference / 2 (spurious dF/F)", float(np.sqrt(np.mean(de[m] ** 2)) / 2)))
+
+    # ---- per-observation intensities
+    J, I = j["J"].to_numpy(), j["Iobs"].to_numpy()
+    rows.append(("CC(J_ours, Iobs)", float(np.corrcoef(J, I)[0, 1])))
+    rows.append(("CC(J_ours, Iobs), Iobs > 10 sigma", float(np.corrcoef(J[I > 10 * j["SigIobs"].to_numpy()],
+                                                                       I[I > 10 * j["SigIobs"].to_numpy()])[0, 1])))
+    bright = I > 10 * j["SigIobs"].to_numpy()
+    lr = np.log(np.clip(J[bright], 1e-6, None) / I[bright])
+    rows.append(("bright: log(J/Iobs) explained by wavelength 40 bins", explained(lr, q(lam[bright], 40))))
+    rows.append(("bright: log(J/Iobs) explained by d 20 bins", explained(lr, q(d[bright], 20))))
+    for k, v in rows:
+        print(f"{k:90s} {v: .4f}")
+    pl.DataFrame({"quantity": [r[0] for r in rows], "value": [r[1] for r in rows]}).write_csv(
+        f"{args.out_prefix}scale_summary.csv")
+    # profile of the scale disagreement and the intensity ratio over wavelength and d
+    prof = []
+    for name, v, nb in (("wavelength", lam, 20), ("d", d, 20)):
+        b = q(v, nb)
+        for k in range(nb):
+            m = b == k
+            mb = m & bright
+            prof.append({"axis": name, "bin": k, "center": float(np.median(v[m])), "mean_e": float(e[m].mean()),
+                         "rms_ec": float(np.sqrt(np.mean(ec[m] ** 2))),
+                         "median_log_J_over_Iobs_bright": float(np.median(np.log(np.clip(J[mb], 1e-6, None) / I[mb])))
+                         if mb.any() else float("nan")})
+    with pl.Config(tbl_rows=100, float_precision=4):
+        print(pl.DataFrame(prof))
+    pl.DataFrame(prof).write_csv(f"{args.out_prefix}scale_profile.csv")
+
+    # ---- 2 x 2 factorial merge, scored against the anomalous Fcalc
+    var_J = j["v_stat"].to_numpy() * j["scale"].to_numpy() ** 2
+    var_I = j["SigIobs"].to_numpy() ** 2
+    keys = j.select("Ha", "Ka", "La", "sign").to_numpy()
+    uk, gi = np.unique(keys, axis=0, return_inverse=True)
+    gi = gi.reshape(-1)
+    cen_k = rs.utils.is_centric(uk[:, :3], sg)
+    acen_hkl = np.unique(uk[~cen_k, :3], axis=0)
+    Fp, Fm = fcalc_pm(acen_hkl, args.pdb, args.wavelength)
+    calc = pl.DataFrame({"Ha": acen_hkl[:, 0], "Ka": acen_hkl[:, 1], "La": acen_hkl[:, 2],
+                         "dI_calc": np.abs(Fp) ** 2 - np.abs(Fm) ** 2,
+                         "d": [st.cell.calculate_d([int(h), int(k_), int(l)]) for h, k_, l in acen_hkl]})
+    out = []
+    for jn, Jv, vJ in (("J_ours", J, var_J), ("Iobs", I, var_I)):
+        for sn, sv in (("s_ours", j["scale"].to_numpy()), ("Scale_careless", j["Scale"].to_numpy())):
+            yv = Jv / sv
+            w = sv**2 / np.maximum(vJ, 1e-12)
+            Ih = group_mean(yv, gi, w)
+            m = pl.DataFrame({"Ha": uk[:, 0], "Ka": uk[:, 1], "La": uk[:, 2], "sign": uk[:, 3], "I": Ih})
+            pr = (m.filter(~pl.Series(cen_k)).pivot(on="sign", index=["Ha", "Ka", "La"], values="I").drop_nulls()
+                  .join(calc, on=["Ha", "Ka", "La"]))
+            dI = (pr["1"] - pr["0"]).to_numpy()
+            dc = pr["dI_calc"].to_numpy()
+            dd = pr["d"].to_numpy()
+            sh = shells_by_count(dd, args.n_shells)
+            row = {"intensity": jn, "scale": sn, "n_pairs": len(dI), "cc_all": float(np.corrcoef(dI, dc)[0, 1])}
+            for k in range(args.n_shells):
+                mk = (dd <= sh[k]) & (dd > sh[k + 1])
+                row[f"s{k}_{dd[mk].max():.2f}"] = float(np.corrcoef(dI[mk], dc[mk])[0, 1])
+            out.append(row)
+    fac = pl.DataFrame(out)
+    with pl.Config(tbl_cols=20, float_precision=3, tbl_width_chars=250):
+        print(fac)
+    fac.write_csv(f"{args.out_prefix}factorial.csv")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -162,8 +323,16 @@ def main() -> None:
     m.add_argument("--mtz", nargs="+", required=True, help="label=path, F(+)/SigF(+)/F(-)/SigF(-) columns")
     m.add_argument("--n-shells", type=int, default=10)
     m.add_argument("--out", type=Path, default=None)
+    o = sub.add_parser("obs", help="per-observation scales and intensities against careless's, and the factorial merge")
+    o.add_argument("--pdb", type=Path, required=True)
+    o.add_argument("--wavelength", type=float, default=1.1)
+    o.add_argument("--obs", type=Path, required=True, help="merged_rb.obs.csv")
+    o.add_argument("--reference", type=Path, required=True, help="the loader's reference file, e.g. metadata_merge.pt")
+    o.add_argument("--predictions", type=Path, required=True, help="careless <base>_predictions_0.mtz")
+    o.add_argument("--n-shells", type=int, default=10)
+    o.add_argument("--out-prefix", default="anom_eda_")
     args = ap.parse_args()
-    {"merged": merged}[args.cmd](args)
+    {"merged": merged, "obs": obs}[args.cmd](args)
 
 
 if __name__ == "__main__":
