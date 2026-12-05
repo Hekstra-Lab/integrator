@@ -20,6 +20,14 @@ Writes a Markdown report (the resolved integrator, encoder and surrogate
 blocks, the per-module table at depth 1 and 2) to --out and prints it.
 
     python scripts/architecture_report.py --config configs/sim_truth/mos010_all.yaml --out report.md
+
+With --ckpt the weights are a trained checkpoint's rather than the
+initialisation, and with --batches N the step is repeated on N training batches,
+each reported with the total gradient norm as `clip_grad_norm_` computes it (in
+float32, so an overflow to inf shows) beside the same norm in float64, and the
+largest single gradient and the parameter it belongs to. A float32 total of inf
+with finite gradients makes norm clipping multiply every gradient by 0.
+--device cuda moves model and batches to the GPU.
 """
 
 from __future__ import annotations
@@ -80,23 +88,52 @@ def main() -> None:
     ap.add_argument("--config", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--batch-size", type=int, default=None, help="override the config's batch size")
+    ap.add_argument("--ckpt", default=None, help="load this checkpoint's state_dict before the step")
+    ap.add_argument("--batches", type=int, default=1, help="training batches to step on, each reported")
+    ap.add_argument("--device", default="cpu")
     a = ap.parse_args()
 
     torch.manual_seed(0)
     cfg, dm, model = build(a.config)
     if a.batch_size:
         dm.batch_size = a.batch_size
-    batch = next(iter(dm.train_dataloader()))
-    model.train()
-    out = model.training_step(batch, 0)
-    loss = out["loss"] if isinstance(out, dict) else out
-    model.zero_grad()
-    loss.backward()
+    if a.ckpt:
+        state = torch.load(a.ckpt, map_location="cpu", weights_only=False)
+        missing, unexpected = model.load_state_dict(state.get("state_dict", state), strict=False)
+        print(f"loaded {a.ckpt}: {len(missing)} missing, {len(unexpected)} unexpected keys")
+    model.to(a.device).train()
+    per_batch = []
+    it = iter(dm.train_dataloader())
+    for b in range(max(1, a.batches)):
+        batch = next(it)
+        batch = [x.to(a.device) if hasattr(x, "to") else
+                 ({k: (v.to(a.device) if hasattr(v, "to") else v) for k, v in x.items()} if isinstance(x, dict) else x)
+                 for x in batch]
+        out = model.training_step(batch, b)
+        loss = out["loss"] if isinstance(out, dict) else out
+        model.zero_grad()
+        loss.backward()
+        grads = [(n, p.grad) for n, p in model.named_parameters() if p.grad is not None]
+        norms32 = torch.stack([torch.linalg.vector_norm(g.float()) for _, g in grads])
+        total32 = float(torch.linalg.vector_norm(norms32))
+        total64 = float(sum(float((g.double() ** 2).sum()) for _, g in grads)) ** 0.5
+        big_n, big_g = max(grads, key=lambda t: float(t[1].abs().max()))
+        nonfinite = sum(int((~torch.isfinite(g)).sum()) for _, g in grads)
+        per_batch.append((b, float(loss), total32, total64, float(big_g.abs().max()), big_n, nonfinite))
+        print(f"batch {b}: loss {float(loss):.4g}, total norm float32 {total32:.4g}, float64 {total64:.4g}, "
+              f"max |grad| {float(big_g.abs().max()):.3g} in {big_n}, non-finite {nonfinite}")
 
     total = sum(p.numel() for p in model.parameters() if p.requires_grad)
     lines = [f"# Architecture: `{a.config}`", "",
              f"Integrator `{type(model).__name__}`, {total:,} trainable parameters; one training batch, "
              f"loss {float(loss):.4g}.", ""]
+    if a.ckpt or a.batches > 1:
+        lines += [f"Weights: `{a.ckpt or 'initialisation'}`.", "",
+                  "| batch | loss | total norm (float32) | total norm (float64) | max abs grad | in | non-finite |",
+                  "|---|---|---|---|---|---|---|"]
+        lines += [f"| {b} | {l:.4g} | {t32:.4g} | {t64:.4g} | {m:.3g} | `{n}` | {nf} |"
+                  for b, l, t32, t64, m, n, nf in per_batch]
+        lines += ["", "The module tables below are for the last batch.", ""]
     for depth in (1, 2):
         lines += [f"## Modules at depth {depth}", "",
                   "| module | class | parameters | grad_norm | frac_nonzero |", "|---|---|---|---|---|"]
