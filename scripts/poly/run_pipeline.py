@@ -159,6 +159,12 @@ def parse_args():
              "and scored in merged_score_rb_t<dof>, beside the Gaussian export. Off by default.",
     )
     p.add_argument(
+        "--merged-rb-obs", action="store_true",
+        help="with --merged-export rb: also write the rb export's per-observation fit "
+             "(pred.py --write-merged-rb-obs) as <rb_name>.obs.csv beside the MTZ. With "
+             "--merged-rb-student-t-dof it is always written. Off by default.",
+    )
+    p.add_argument(
         "--phenix-eff1", type=Path, default=None,
         help="pass-1 eff in place of phenix.eff1, e.g. the I-column variant "
              "(reference_data/*_fixedfree_I.eff) for refining a merged MTZ on its "
@@ -899,7 +905,8 @@ def run_merged_model(cfg, run_dir: Path, steps, args) -> None:
         if "predict" in steps:
             cmd = (f"python -m integrator.cli.pred -v --run-dir {run_dir} --ckpt {ckpt} "
                    f"--write-merged-mtz merged.mtz" + (f" --write-merged-rb-mtz {rb_name}.mtz" if rb else "")
-                   + (f" --merged-rb-student-t-dof {dof:g} --write-merged-rb-obs" if dof is not None else ""))
+                   + (f" --merged-rb-student-t-dof {dof:g} --write-merged-rb-obs" if dof is not None else "")
+                   + (" --write-merged-rb-obs" if rb and dof is None and getattr(args, "merged_rb_obs", False) else ""))
             run(in_env(cmd, pcfg.get("env")), dry=args.dry_run)
         work = mtz.parent / (rb_name.replace("merged_rb", "merged_score_rb") if rb else "merged_score")
         merged = work / "merged_0.mtz"
