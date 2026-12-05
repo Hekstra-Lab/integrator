@@ -5,6 +5,7 @@ builds, a training step on complete Friedel groups gives a finite loss, the loss
 posterior's own KL, and the profile surrogate, the profile encoder and the scale MLP all receive gradient.
 """
 
+import math
 import pathlib
 
 import pytest
@@ -14,7 +15,8 @@ from integrator.utils.factory_utils import construct_integrator
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CONFIGS = ROOT / "configs" / "poly"
-NAMES = ["hewl1118_svae_merging_mlp_streak_pose", "hewl1118_svae_merging_mlp_streak_pose_img"]
+NAMES = ["hewl1118_svae_merging_mlp_streak_pose", "hewl1118_svae_merging_mlp_streak_pose_img",
+         "hewl1118_svae_merging_mlp_streak_pose_enc", "hewl1118_svae_merging_mlp_streak_pose_enc_std"]
 SIDE = 25
 P = SIDE * SIDE
 BEAM = (1990.31, 1972.80)
@@ -69,10 +71,11 @@ def test_builds_and_a_training_step_reaches_profile_encoder_and_scale(name):
     assert type(model.scale_fn).__name__ == "LaueMLPScale"
     # the _img arm's per-image embedding is a parameter, so the dead-parameter check below covers it;
     # it must cover all 1000 rows of image_num's 0-999 range
-    if name.endswith("_img"):
-        assert model.scale_fn.n_images == 1000
-    else:
-        assert model.scale_fn.n_images == 0
+    sf = model.scale_fn
+    assert sf.n_images == (0 if name.endswith("streak_pose") else 1000)
+    assert sf.pe_frequencies == (4 if "_enc" in name else 0)
+    assert sf.pe_use_image == ("_enc" in name)
+    assert sf.standardize == sf.minmax == name.endswith("_std")
     torch.manual_seed(0)
     counts, shoebox, mask, md = _batch()
     loss = model._step((counts, shoebox, mask, md), "train")
@@ -83,3 +86,40 @@ def test_builds_and_a_training_step_reaches_profile_encoder_and_scale(name):
                       ("scale", model.scale_fn)):
         dead = [n for n, p in mod.named_parameters() if p.requires_grad and (p.grad is None or float(p.grad.abs().sum()) == 0)]
         assert not dead, (name, dead)
+
+
+def _scale(**kw):
+    from integrator.model.scaling.chebyshev_scale import LaueMLPScale
+
+    torch.manual_seed(0)
+    return LaueMLPScale(hidden_dim=16, n_layers=2, lambda_min=0.97, lambda_max=1.25, beam_center=list(BEAM),
+                        r_max=1515.0, d_min=1.81, n_images=1000, head_init_std=0.05, pe_frequencies=4, **kw)
+
+
+def test_input_standardization_off_is_unchanged_and_on_is_applied():
+    g = torch.Generator().manual_seed(1)
+    n = 64
+    lam = 0.97 + 0.28 * torch.rand(n, generator=g)
+    x, y = 500 + 3000 * torch.rand(n, generator=g), 480 + 3000 * torch.rand(n, generator=g)
+    d = 1.81 + 5 * torch.rand(n, generator=g)
+    img = torch.randint(0, 1000, (n,), generator=g).float()
+    base = _scale()(lam, x, y, d, img)
+    assert torch.equal(base, _scale(input_mean=None, input_std=None, input_min=None, input_max=None)(lam, x, y, d, img))
+    stats = dict(input_mean=[1.11, 1992.0, 1973.5, 2.69, 500.3], input_std=[0.062, 803.0, 802.8, 1.0, 289.0],
+                 input_min=[0.97, 477.3, 460.7, 1.81, 0.0], input_max=[1.25, 3502.5, 3485.4, 56.2, 999.0])
+    sf = _scale(**stats)
+    out = sf(lam, x, y, d, img)
+    assert torch.isfinite(out).all() and not torch.allclose(out, base)
+    # the first layer sees z-scored plain inputs, then the min-max-encoded sinusoids
+    seen = {}
+    h = sf.net[0].register_forward_hook(lambda m, i, o: seen.update(x=i[0]))  # returns None: output untouched
+    sf(lam, x, y, d, img)
+    h.remove()
+    feats = seen["x"]
+    z_d = (d - 2.69) / 1.0
+    assert torch.allclose(feats[:, 3], z_d, atol=1e-5)
+    assert torch.allclose(feats[:, 4], (img - 500.3) / 289.0, atol=1e-5)
+    mm_x = 2 * (x - 477.3) / (3502.5 - 477.3) - 1
+    assert torch.allclose(feats[:, 5], torch.sin(math.pi * mm_x), atol=1e-4)
+    with pytest.raises(ValueError):
+        _scale(input_mean=stats["input_mean"])

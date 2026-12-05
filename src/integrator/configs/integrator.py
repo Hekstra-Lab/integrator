@@ -613,6 +613,17 @@ class IntegratorCfg:
     # raw feature while x, y and the shot index get every harmonic, even
     # though the beam spans ~280x across the band.
     scale_laue_pe_on_lambda: bool = False
+    # LaueMLPScale only. careless's input treatment, from the data's own statistics, in the column order
+    # [wavelength, x (xyzcal.px.0), y (xyzcal.px.1), d, image_num]. With mean and std set, the MLP's plain inputs
+    # are z-scored, (v - mean) / std, in place of the fixed maps (wavelength to [-1, 1] over
+    # scale_lambda_min..max, x and y about the beam centre over scale_r_max, d over d_min..60 A, which puts
+    # most reflections in [0, 0.04]). With min and max set, every encoded column is mapped to [-1, 1] over the
+    # data's range before the sinusoids, as careless's positional_encoding does. None (the default) keeps the
+    # fixed maps and leaves the scale bit-identical.
+    scale_laue_input_mean: list[float] | None = None
+    scale_laue_input_std: list[float] | None = None
+    scale_laue_input_min: list[float] | None = None
+    scale_laue_input_max: list[float] | None = None
     # An explicit Chebyshev log G(lambda) added to the scale, instead of the
     # MLP having to find the spectrum among the detector features. 0 is off.
     # The spectrum belongs in the measurement model, not the Wilson prior,

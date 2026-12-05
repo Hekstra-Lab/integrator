@@ -271,6 +271,10 @@ class AmortizedMergingIntegrator(BaseIntegrator):
                 pe_frequencies=getattr(cfg, "scale_laue_pe_frequencies", 0),
                 pe_on_image=getattr(cfg, "scale_laue_pe_on_image", True),
                 pe_on_lambda=getattr(cfg, "scale_laue_pe_on_lambda", False),
+                input_mean=getattr(cfg, "scale_laue_input_mean", None),
+                input_std=getattr(cfg, "scale_laue_input_std", None),
+                input_min=getattr(cfg, "scale_laue_input_min", None),
+                input_max=getattr(cfg, "scale_laue_input_max", None),
                 spectrum_degree=getattr(
                     cfg, "scale_laue_mlp_spectrum_degree", 0
                 ),

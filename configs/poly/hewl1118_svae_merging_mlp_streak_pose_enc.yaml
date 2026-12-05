@@ -1,0 +1,93 @@
+# hewl1118_svae_merging_mlp_streak_pose_enc: hewl1118_svae_merging_mlp_streak_pose.yaml with careless config4's encoded
+# scale keys. careless gives its scale MLP sinusoids at 4 frequencies on xcal, ycal and BATCH
+# (--positional-encoding-frequencies=4 --positional-encoding-keys="xcal,ycal,BATCH"), so the image number and the
+# detector position reach one network that can learn their interaction (absorption varies with crystal
+# orientation x path to each detector position). Here: scale_laue_pe_frequencies 4 on x, y and image_num, with the
+# image number also a plain input (scale_laue_pe_on_image). The image encoding needs scale_n_images, which also
+# builds a free per-image log offset (zero at init); careless has no per-image parameter (--image-layers=0).
+# image_num runs 0-999 over 992 images.
+# Motivation: on poly_66174710 our per-observation scale differs from careless's by 41% rms within reflection;
+# image explains 13% of it, and careless's scale under our profile-fit intensities lifts CC(dI, dI_calc) at
+# 3.8-2.1 A from 0.22-0.45 to 0.40-0.56 (scripts/poly/anomalous_eda.py obs).
+mode: polychromatic
+integrator:
+  name: svae_merging
+  args:
+    encoder_out: 32
+    mc_samples: 50
+    data_dim: 2d
+    d: 1
+    h: 25
+    w: 25
+    dmin: 1.81
+    n_hkl: 22949
+    responsibility_gate_init: -2.0
+    wilson_alpha: 1.0
+    wilson_centric_prior: true
+    merge_kl_weight: 1.0
+    scaling_lr: 0.001
+    scale_laue_spectral: false
+    scale_spectrum_degree: 40
+    scale_laue_mlp: true
+    scale_head_init_std: 0.05
+    scale_lambda_min: 0.97
+    scale_lambda_max: 1.25
+    scale_beam_center: [1990.3078185435238, 1972.797095353857]
+    scale_r_max: 1515.0
+    scale_mlp_hidden: 64
+    scale_mlp_layers: 4
+    scale_n_images: 1000
+    scale_laue_pe_frequencies: 4
+    scale_laue_pe_on_image: true
+    predict_keys: [refl_ids, is_test, qi_mean, qi_var, qbg_mean, qbg_var, d, wavelength, asu_id, H, K, L]
+optimizer: {lr: 0.001, weight_decay: 0.0, lr_schedule: cosine_warmup, warmup_epochs: 5, lr_min: 1.0e-05}
+surrogates:
+  qp:
+    name: streak_pose_profile
+    args:
+      input_dim: 32
+      output_dim: 625
+      beam_center: [1990.3078185435238, 1972.797095353857]
+      lambda_min: 0.97
+      lambda_max: 1.25
+      profile_shape: [1, 25, 25]
+      n_components: 3
+      init_grid_scale: 1.0
+      pose_sd_u: 1.0
+      pose_sd_v: 1.0
+      pose_sd_psi_deg: 3.0
+loss:
+  name: monochromatic_wilson
+  args: {init_G: 1885.1, init_B: 20.3, b_min: 1.0, intensity_kl_weight: 0.0, background_kl_weight: 1.0,
+    profile_kl_weight: 1.0, bg_rate: 1.0, bg_concentration: 1.0, n_bins: 30, lp_correction: false}
+data_loader:
+  name: polychromatic_data
+  args:
+    data_dir: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/pytorch_data
+    batch_size: 2048
+    validation_split: 0.2
+    num_workers: 8
+    include_test: true
+    subset_size: null
+    resolution_cutoff: null
+    min_valid_pixels: 10
+    transform: anscombe
+    group_by_asu_id: true
+    group_by_key: nonanom_id
+    max_obs_per_hkl: null
+    shoebox_file_names: {data_dir: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/pytorch_data,
+      counts: counts.npy, masks: masks.npy, reference: metadata_merge.pt, standardized_counts: null}
+trainer: {max_epochs: 60, accelerator: gpu, devices: 1, logger: true, precision: '32', check_val_every_n_epoch: 5,
+  log_every_n_steps: 10, deterministic: false, enable_checkpointing: true, gradient_clip_val: 1.0, gradient_clip_algorithm: norm}
+checkpoint: {save_top_k: -1, every_n_epochs: 5}
+output:
+  refl_file: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/pytorch_data/reflections_.refl
+encoders:
+- name: profile_encoder
+  args:
+    data_dim: 2d
+    encoder_out: 32
+    input_shape: [25, 25]
+    output_activation: none
+- name: intensity_encoder
+  args: {data_dim: 2d, encoder_out: 32}

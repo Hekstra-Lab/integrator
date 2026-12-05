@@ -489,8 +489,34 @@ class LaueMLPScale(nn.Module):
         spectrum_degree: int = 0,
         spectrum_init_from: str | None = None,
         spectrum_freeze: bool = False,
+        input_mean: list[float] | None = None,
+        input_std: list[float] | None = None,
+        input_min: list[float] | None = None,
+        input_max: list[float] | None = None,
     ):
         super().__init__()
+
+        # careless's input treatment (config scale_laue_input_*), columns [wavelength, x, y, d, image_num]:
+        # z-scored plain inputs and encoded columns min-max mapped to [-1, 1]. Unset keeps the fixed maps.
+        def _stats(v, name):
+            if v is None:
+                return None
+            if len(v) != 5:
+                raise ValueError(f"scale_laue_input_{name} needs 5 values [wavelength, x, y, d, image_num], got {v}")
+            return torch.tensor([float(a) for a in v], dtype=torch.float32)
+
+        self.standardize = input_mean is not None or input_std is not None
+        if self.standardize and (input_mean is None or input_std is None):
+            raise ValueError("scale_laue_input_mean and scale_laue_input_std are set together")
+        self.minmax = input_min is not None or input_max is not None
+        if self.minmax and (input_min is None or input_max is None):
+            raise ValueError("scale_laue_input_min and scale_laue_input_max are set together")
+        if self.standardize:
+            self.register_buffer("input_mean", _stats(input_mean, "mean"))
+            self.register_buffer("input_std", _stats(input_std, "std").clamp_min(1e-12))
+        if self.minmax:
+            self.register_buffer("input_min", _stats(input_min, "min"))
+            self.register_buffer("input_max", _stats(input_max, "max"))
 
         # Wavelength is the one feature that is also a Wilson-prior parameter
         # under `polychromatic_wilson`, whose G(lambda) is the same spectral
@@ -664,13 +690,25 @@ class LaueMLPScale(nn.Module):
         x_norm = (x - self.beam_cx) / self.r_max
         y_norm = (y - self.beam_cy) / self.r_max
         d_norm = (d - self.d_min) / (self.d_max - self.d_min)
+        raw = None
+        if self.standardize or self.minmax:
+            img_raw = (image_num.to(x.dtype) if image_num is not None else torch.zeros_like(x))
+            raw = torch.stack([wavelength.to(x.dtype), x, y, d.to(x.dtype), img_raw], dim=-1)
+        if self.standardize:
+            z = (raw - self.input_mean) / self.input_std
+            lam_norm, x_norm, y_norm, d_norm = z[:, 0], z[:, 1], z[:, 2], z[:, 3]
         cols = [lam_norm, x_norm, y_norm, d_norm]
         if not self.use_wavelength:
             cols = cols[1:]
         if self.pe_frequencies > 0:
-            pe_cols = [x_norm, y_norm]
+            if self.minmax:
+                mm = 2.0 * (raw - self.input_min) / (self.input_max - self.input_min).clamp_min(1e-12) - 1.0
+                pe_x, pe_y, pe_lam, pe_img = mm[:, 1], mm[:, 2], mm[:, 0], mm[:, 4]
+            else:
+                pe_x, pe_y, pe_lam = x_norm, y_norm, lam_norm
+            pe_cols = [pe_x, pe_y]
             if self.pe_use_lambda:
-                pe_cols.append(lam_norm)
+                pe_cols.append(pe_lam)
             if self.pe_use_image:
                 if image_num is None:
                     raise ValueError(
@@ -678,11 +716,14 @@ class LaueMLPScale(nn.Module):
                         "(pe_frequencies > 0, pe_on_image) but image_num was not "
                         "provided."
                     )
-                img_norm = 2.0 * (
-                    image_num.to(x_norm.dtype).clamp(0, self.n_images - 1)
-                    / max(self.n_images - 1, 1)
-                ) - 1.0
-                pe_cols.append(img_norm)
+                if self.standardize:
+                    img_norm = z[:, 4]
+                else:
+                    img_norm = 2.0 * (
+                        image_num.to(x_norm.dtype).clamp(0, self.n_images - 1)
+                        / max(self.n_images - 1, 1)
+                    ) - 1.0
+                pe_cols.append(pe_img if self.minmax else img_norm)
                 cols = cols + [img_norm]
             for k in range(self.pe_frequencies):
                 for c in pe_cols:
