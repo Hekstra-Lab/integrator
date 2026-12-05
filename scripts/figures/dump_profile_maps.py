@@ -56,6 +56,13 @@ if _ids_file:
                 else _np.loadtxt(_ids_file, dtype="int64")).ravel()
     print(f"collecting {WANT_IDS.size} named reflections from {_ids_file}")
 N_EXAMPLES = int(os.environ.get("N_EXAMPLES", "6"))
+# POSE_STATS=1 also prints, for a profile surrogate with a per-reflection pose
+# posterior q(z|x) (`streak_pose_profile`, `streak_pose_profile_3d`), the
+# quantiles of |loc| and scale per pose dimension and of the profile KL over the
+# first N_BATCHES batches, and for a (D, H, W) profile the mean mass per frame.
+# The surrogate's own output carries loc = 0, so q is rebuilt from the encoder
+# output the surrogate receives, captured by a forward hook.
+POSE_STATS = os.environ.get("POSE_STATS", "0") == "1"
 GRID = 3
 
 
@@ -124,8 +131,23 @@ def accumulate(model, loader, device, n_batches: int, want_ids=None):
     picked: dict[str, list] = {k: [] for k in
                               ("refl_id", "gate", "profile", "counts",
                                "mask", "d", "x", "y", "image", "h", "k", "l")}
+    pose: dict[str, list] = {"loc": [], "scale": [], "kl": []}
+    hook = None
+    sur = getattr(model, "surrogates", None)
+    qp_mod = sur["qp"] if (POSE_STATS and sur is not None and "qp" in sur) else None
+    if qp_mod is not None and hasattr(qp_mod, "posterior"):
+        def _grab(mod, args, kwargs, output):
+            x_in = args[0] if args else kwargs.get("x")
+            q = mod.posterior(x_in)
+            pose["loc"].append(q.loc.detach().float().cpu().numpy())
+            pose["scale"].append(q.scale.detach().float().cpu().numpy())
+            pose["kl"].append(output.kl.detach().float().cpu().numpy())
+        hook = qp_mod.register_forward_hook(_grab, with_kwargs=True)
     with torch.no_grad():
         for i, batch in enumerate(loader):
+            if hook is not None and i >= n_batches:
+                hook.remove()
+                hook = None
             if i >= n_batches and not want:
                 break
             counts, shoebox, mask, metadata = batch
@@ -228,9 +250,24 @@ def accumulate(model, loader, device, n_batches: int, want_ids=None):
                     mask.detach().float().cpu().numpy())
                 if d is not None:
                     examples["batch_d"] = d.detach().float().cpu().numpy()
+    if hook is not None:
+        hook.remove()
     if not kept:
         return None
     p = np.concatenate(kept, axis=0)
+    if pose["loc"]:
+        loc = np.abs(np.concatenate(pose["loc"], axis=0))
+        sc = np.concatenate(pose["scale"], axis=0)
+        kl = np.concatenate(pose["kl"], axis=0)
+        qs = [0.5, 0.9, 0.99]
+        print(f"    pose |loc| quantiles {qs} per dim: {np.quantile(loc, qs, axis=0).round(2).tolist()}")
+        print(f"    pose scale quantiles {qs} per dim: {np.quantile(sc, qs, axis=0).round(3).tolist()}")
+        print(f"    profile KL quantiles {qs}: {np.quantile(kl, qs).round(2).tolist()}")
+        shape = tuple(getattr(qp_mod, "profile_shape", ()))
+        if len(shape) == 3 and shape[0] > 1 and p.shape[1] == shape[0] * shape[1] * shape[2]:
+            fm = p.reshape(p.shape[0], shape[0], -1).sum(-1)
+            print(f"    mass per frame, mean: {fm.mean(0).round(3).tolist()}, "
+                  f"reflections with max frame mass < 0.5: {float((fm.max(1) < 0.5).mean()):.3f}")
     gate = (np.concatenate(gates, axis=0)
             if gates and all(g is not None for g in gates) else None)
     raw = np.concatenate(raws, axis=0)
