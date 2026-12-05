@@ -1,4 +1,4 @@
-"""`configs/poly/hewl1118_svae_merging_mlp_streak_pose.yaml`, built through `construct_integrator`.
+"""`configs/poly/hewl1118_svae_merging_mlp_streak_pose{,_img}.yaml`, built through `construct_integrator`.
 
 svae_merging with LaueMLPScale and qp = streak_pose_profile on hewl_1118's 25 x 25 geometry: the config
 builds, a training step on complete Friedel groups gives a finite loss, the loss charges the pose
@@ -13,7 +13,8 @@ import torch
 from integrator.utils.factory_utils import construct_integrator
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PATH = ROOT / "configs" / "poly" / "hewl1118_svae_merging_mlp_streak_pose.yaml"
+CONFIGS = ROOT / "configs" / "poly"
+NAMES = ["hewl1118_svae_merging_mlp_streak_pose", "hewl1118_svae_merging_mlp_streak_pose_img"]
 SIDE = 25
 P = SIDE * SIDE
 BEAM = (1990.31, 1972.80)
@@ -45,7 +46,7 @@ def _batch(n_pooled=6, per_mate=4, seed=0):
         "xyzcal.px.2": torch.zeros(b),
         "bbox.0": torch.floor(x) - SIDE // 2,
         "bbox.2": torch.floor(y) - SIDE // 2,
-        "image_num": torch.randint(0, 992, (b,), generator=g),
+        "image_num": torch.randint(0, 1000, (b,), generator=g).float(),
         "refl_ids": torch.arange(b),
         "is_test": torch.zeros(b, dtype=torch.bool),
     }
@@ -58,12 +59,20 @@ def _batch(n_pooled=6, per_mate=4, seed=0):
     return counts, shoebox, mask, metadata
 
 
-def test_builds_and_a_training_step_reaches_profile_encoder_and_scale():
-    yaml = pytest.importorskip("yaml")
-    model = construct_integrator(yaml.safe_load(PATH.read_text())).train()
+@pytest.mark.parametrize("name", NAMES)
+def test_builds_and_a_training_step_reaches_profile_encoder_and_scale(name):
+    import yaml
+
+    model = construct_integrator(yaml.safe_load((CONFIGS / f"{name}.yaml").read_text())).train()
     assert type(model).__name__ == "SVAEMergingIntegrator"
     assert type(model.surrogates["qp"]).__name__ == "StreakPoseProfileSurrogate"
     assert type(model.scale_fn).__name__ == "LaueMLPScale"
+    # the _img arm's per-image embedding is a parameter, so the dead-parameter check below covers it;
+    # it must cover all 1000 rows of image_num's 0-999 range
+    if name.endswith("_img"):
+        assert model.scale_fn.n_images == 1000
+    else:
+        assert model.scale_fn.n_images == 0
     torch.manual_seed(0)
     counts, shoebox, mask, md = _batch()
     loss = model._step((counts, shoebox, mask, md), "train")
