@@ -27,14 +27,22 @@ I = careless's Iobs), as `scripts/sim_truth/score_merged_vs_truth.py` does, and 
     which is what a merge turns into a spurious Bijvoet difference (half of it in F);
   - the per-observation intensities J_ours against Iobs, and their ratio against wavelength and resolution;
   - a 2 x 2 factorial, {J_ours, Iobs} x {s_ours, Scale_careless}, each merged by the same inverse-variance mean
-    on the Friedel-separate index and scored as CC(DANO_I, |F_calc(+)|^2 - |F_calc(-)|^2) by shell.
+    on the Friedel-separate index and scored as CC(DANO_I, |F_calc(+)|^2 - |F_calc(-)|^2) by shell;
+  - with --write-mtz <dir>, two merged MTZs for the refinement chain, <dir>/j_ours_0.mtz and <dir>/iobs_0.mtz:
+    y_i = J_i / s_i and y_i = Iobs_i / s_i, over the same matched observations and with our scale s_i, each
+    merged as the rb export merges (`integrator.cli.utils.merged_rb`: eta per shell, GLS on asu_id, F by
+    French-Wilson), so the two differ only in the per-observation intensity. --min-scale-frac f leaves out
+    observations with s_i below f times the median, as pred.py --merged-rb-min-scale-frac does.
 
 Usage (cluster, integrator-cuda-dev):
 
     python scripts/poly/anomalous_eda.py merged --pdb reference_data/9b7c.pdb --wavelength 1.1 \
         --mtz ours=<run>/merged_0.mtz careless=<config4>/_0.mtz --out anom_eda.csv
     python scripts/poly/anomalous_eda.py obs --pdb reference_data/9b7c.pdb --obs <epoch>/merged_rb.obs.csv \
-        --reference <data_dir>/metadata_merge.pt --predictions <config4>/_predictions_0.mtz --out-prefix eda_
+        --reference <data_dir>/metadata_merge.pt --predictions <config4>/_predictions_0.mtz --out-prefix eda_ \
+        [--write-mtz <dir> --min-scale-frac 0.01]
+
+then score each MTZ with OUT_BASE=<dir>/j_ours (or <dir>/iobs) STEPS=phenix,peaks sbatch scripts/poly/pipeline.slurm.
 """
 
 import argparse
@@ -319,6 +327,61 @@ def obs(args) -> None:
     with pl.Config(tbl_cols=20, float_precision=3, tbl_width_chars=250):
         print(fac)
     fac.write_csv(f"{args.out_prefix}factorial.csv")
+    if args.write_mtz is not None:
+        write_swap_mtz(j, args)
+
+
+def write_swap_mtz(j: pl.DataFrame, args) -> None:
+    """<dir>/j_ours_0.mtz and <dir>/iobs_0.mtz: our scale with either per-observation intensity, rb-merged."""
+    import yaml
+
+    from integrator.cli.utils.merged_mtz_writer import (
+        _finalize_merged_mtz,
+        _load_asu_hkl,
+    )
+    from integrator.cli.utils.merged_rb import (
+        _gls,
+        estimate_eta,
+        french_wilson,
+    )
+
+    s = j["scale"].to_numpy().astype(np.float64)
+    keep = np.ones(len(s), bool)
+    if args.min_scale_frac is not None:
+        keep = s >= args.min_scale_frac * np.median(s)
+        print(f"swap mtz: scale below {args.min_scale_frac:g} x median, {int((~keep).sum())} of {len(s)} left out")
+    s = s[keep]
+    g = j["asu_id"].to_numpy().astype(np.int64)[keep]
+    d = j["d"].to_numpy().astype(np.float64)[keep]
+    data_dir = args.reference.parent
+    hkl = _load_asu_hkl(data_dir / "asu_id_to_hkl.pt")
+    n_hkl = len(hkl)
+    crystal = yaml.safe_load((data_dir / "crystal.yaml").read_text())
+    cell = gemmi.UnitCell(*crystal["cell"])
+    sgc = gemmi.SpaceGroup(str(crystal.get("space_group", "P1")).split("(")[0].strip())
+    inv_d2 = 1.0 / d**2
+    n_shells = 10  # merged_rb.merge's default
+    edges = np.quantile(inv_d2, np.linspace(0, 1, n_shells + 1))
+    shell = np.clip(np.searchsorted(edges, inv_d2, side="right") - 1, 0, n_shells - 1)
+    args.write_mtz.mkdir(parents=True, exist_ok=True)
+    for name, y, v_stat in (
+        ("j_ours", j["y"].to_numpy()[keep], j["v_stat"].to_numpy()[keep]),
+        ("iobs", j["Iobs"].to_numpy()[keep] / s, j["SigIobs"].to_numpy()[keep] ** 2 / s**2),
+    ):
+        y, v_stat = y.astype(np.float64), v_stat.astype(np.float64)
+        x, wsum = _gls(y, v_stat, g, n_hkl)
+        for _ in range(3):  # x and eta depend on each other, as merged_rb.merge's passes
+            eta = estimate_eta(y, v_stat, g, n_hkl, shell, n_shells)
+            v = v_stat + eta[shell] ** 2 * np.maximum(x[g], 0.0) ** 2
+            x, wsum = _gls(y, v, g, n_hkl)
+        seen = wsum > 0
+        sig = np.where(seen, 1.0 / np.sqrt(np.maximum(wsum, 1e-300)), 0.0)
+        F, sigF = np.zeros(n_hkl), np.zeros(n_hkl)
+        F[seen], sigF[seen] = french_wilson(hkl[seen], x[seen], sig[seen], cell, sgc)
+        out = args.write_mtz / f"{name}_0.mtz"
+        _finalize_merged_mtz(F, sigF, x, sig, seen=seen, metadata_path=args.reference,
+                             crystal_yaml_path=data_dir / "crystal.yaml", out_path=out, asu_id_to_hkl_path=None)
+        print(f"swap mtz: wrote {out}; {int(seen.sum())} reflections, eta per shell {np.round(eta, 3).tolist()}")
 
 
 def main() -> None:
@@ -338,6 +401,10 @@ def main() -> None:
     o.add_argument("--predictions", type=Path, required=True, help="careless <base>_predictions_0.mtz")
     o.add_argument("--n-shells", type=int, default=10)
     o.add_argument("--out-prefix", default="anom_eda_")
+    o.add_argument("--write-mtz", type=Path, default=None,
+                   help="write <dir>/j_ours_0.mtz and <dir>/iobs_0.mtz: our scale with J or Iobs, rb-merged")
+    o.add_argument("--min-scale-frac", type=float, default=None,
+                   help="with --write-mtz, leave out observations with scale below this fraction of the median")
     args = ap.parse_args()
     {"merged": merged, "obs": obs}[args.cmd](args)
 
