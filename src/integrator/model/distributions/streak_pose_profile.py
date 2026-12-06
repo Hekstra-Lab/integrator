@@ -404,3 +404,233 @@ class StreakPoseProfile3D(StreakPoseProfileSurrogate):
         g = g / g.sum(-2, keepdim=True).clamp_min(1e-30)
         g = (g * wk[:, None]).sum(-1)
         return masked_softmax(torch.log(g + self.floor), mask)
+
+
+def _log1mexp(x: Tensor) -> Tensor:
+    """log(1 - exp(x)) for x < 0, accurate at both ends; x is clamped just below 0."""
+    x = x.clamp(max=-1e-20)
+    return torch.where(x > -math.log(2.0), torch.log(-torch.expm1(x)), torch.log1p(-torch.exp(x)))
+
+
+def _log_ndtr_diff(a: Tensor, b: Tensor) -> Tensor:
+    """log(Phi(b) - Phi(a)) for b > a, from the tail the interval is nearer, so neither term rounds to 1."""
+    flip = a > 0
+    lo, hi = torch.where(flip, -b, a), torch.where(flip, -a, b)
+    lhi = torch.special.log_ndtr(hi)
+    return lhi + _log1mexp(torch.special.log_ndtr(lo) - lhi)
+
+
+class StreakPoseProfile3DStable(StreakPoseProfile3D):
+    """`streak_pose_profile_3d` evaluated in log space, with the pose posterior's scale bounded.
+
+    The profile is the same function of the same parameters. What changes is
+    the arithmetic: each component's frame masses are `log(Phi(b) - Phi(a))`
+    taken from the nearer tail, its normaliser over the valid voxels is a
+    logsumexp, and the mixture is a logsumexp over k. In
+    `streak_pose_profile_3d` a component whose mass inside the valid voxels is
+    near zero -- a narrow rocking curve centred on a masked frame, or a pose
+    sample that moves the centroid out of the box -- is divided by that mass,
+    and the gradient grows as its inverse: 1e26 on 9b7c at epoch 4, whose
+    float32 sum of squares overflows, so norm clipping multiplied every
+    gradient by 0 for the remaining 45 epochs. In log space the derivative of
+    the normaliser is a softmax weight, bounded by 1.
+
+    The pose posterior's scale is `pose_scale_max * sigmoid(raw)`, so q(z | x)
+    cannot be wider than `pose_scale_max` prior sds (9b7c went to 17).
+
+    Args:
+        pose_scale_max: Upper bound on the pose posterior sd, in prior sds.
+        pose_scale_init: Starting pose posterior sd, in prior sds; below
+            `pose_scale_max`.
+        **kwargs: As `StreakPoseProfile3D`.
+    """
+
+    def __init__(self, pose_scale_max: float = 1.0, pose_scale_init: float = 0.9, **kwargs) -> None:
+        super().__init__(**kwargs)
+        if not 0 < pose_scale_init < pose_scale_max:
+            raise ValueError("need 0 < pose_scale_init < pose_scale_max")
+        self.pose_scale_max = float(pose_scale_max)
+        r = pose_scale_init / pose_scale_max
+        with torch.no_grad():
+            self.pose_head.bias[4:] = math.log(r / (1 - r))
+
+    def posterior(self, x: Tensor) -> Normal:
+        """q(z | x), batch shape (B, 4), in prior sds; sd in (0, pose_scale_max)."""
+        mu, raw = self.pose_head(x).chunk(2, -1)
+        return Normal(mu, self.pose_scale_max * torch.sigmoid(raw) + 1e-4)
+
+    def shape3(self, metadata: dict, like: Tensor):
+        """Along and across widths (px), rocking sds (frames), log weights (each (B, K)), shift (B, 2), phi, |zeta|."""
+        K = self.K
+        feats, phi, az = self.features(metadata, like)
+        a, c, raw_t, logits, shift = self.shape_head(feats).split([K, K, K, K, 2], -1)
+        shift = self.max_shift * torch.tanh(shift / self.max_shift)
+        s_t = self.cap_t * torch.tanh(F.softplus(raw_t) / (az.clamp_min(self.zeta_min)[:, None] * self.cap_t))
+        return self._width(a), self._width(c), s_t, logits.log_softmax(-1), shift, phi
+
+    def profile(self, metadata: dict, mask: Tensor | None, z: Tensor, like: Tensor) -> Tensor:
+        """The profile at pose z, (S, B, 4) -> (S, B, D H W), summing to 1 on the valid voxels."""
+        d, h, w = self.profile_shape
+        a, c, s_t, log_w, shift, phi = self.shape3(metadata, like)
+        fx, fy = self.centroid(metadata, like)
+
+        dz = z * self.pose_sd.to(like)
+        ox, oy = _rotate(shift[:, 0] + dz[..., 0], shift[:, 1] + dz[..., 1], phi)
+        cx, cy = fx + ox, fy + oy  # (S, B)
+        axis = phi + dz[..., 2]
+        u, v = _rotate(self._px - cx[..., None], self._py - cy[..., None], -axis[..., None])
+        log_xy = -0.5 * (
+            u[..., None] ** 2 / (a[:, None] ** 2 + 1 / 12) + v[..., None] ** 2 / (c[:, None] ** 2 + 1 / 12)
+        )  # (S, B, H W, K)
+
+        t0 = metadata["xyzcal.px.2"].reshape(-1).to(like) - metadata["bbox.4"].reshape(-1).to(like)
+        t = t0 + dz[..., 3]  # (S, B)
+        edges = torch.arange(d + 1, dtype=like.dtype, device=like.device)
+        e = (edges[:, None] - t[..., None, None]) / s_t[:, None, :]  # (S, B, D+1, K)
+        log_ft = _log_ndtr_diff(e[..., :-1, :], e[..., 1:, :])  # (S, B, D, K)
+
+        logg = (log_ft[..., :, None, :] + log_xy[..., None, :, :]).reshape(*log_xy.shape[:2], d * h * w, -1)
+        # the mask enters the normaliser only; logg stays finite everywhere, so no
+        # logsumexp below sees an all -inf row (whose backward is 0 / 0), and
+        # masked_softmax removes the masked voxels at the end as before
+        lse_in = logg
+        if mask is not None:
+            valid = mask.reshape(mask.shape[0], -1).to(torch.bool)
+            valid = valid | ~valid.any(-1, keepdim=True)  # a box with no valid voxel normalises over all
+            lse_in = logg.masked_fill(~valid[..., None], float("-inf"))
+        lse = torch.logsumexp(lse_in, dim=-2, keepdim=True)
+        log_g = torch.logsumexp(logg - lse + log_w[:, None], dim=-1)  # (S, B, D H W)
+        log_floor = torch.full_like(log_g, math.log(self.floor))
+        return masked_softmax(torch.logaddexp(log_g, log_floor), mask)
+
+
+class StreakPoseProfile3DStrong(StreakPoseProfile3DStable):
+    """`streak_pose_profile_3d_stable` whose shape is learned from the strong reflections.
+
+    Every reflection uses the profile; how much its likelihood gradient moves
+    the profile's parameters is scaled per reflection by
+
+        w = sigmoid((snr - snr_mid) / snr_width),   held fixed in the backward pass,
+
+    through `p_used = w p + (1 - w) stopgrad(p)`, which has the value p. A weak
+    box fits a flat profile and a floor background as well as a compact
+    profile and a flat background, so its gradient on the shared width
+    function is not information about the width; this removes it rather than
+    letting the many weak reflections at high resolution set the width there.
+    snr is read from the reflection's own counts,
+
+        snr = sum_valid (c - b) / sqrt(sum_valid c + 1),   b = median of the valid counts,
+
+    the summation estimate on the box with the median as background.
+
+    Args:
+        snr_mid: snr at which w = 1/2.
+        snr_width: Width of the sigmoid in snr.
+        **kwargs: As `StreakPoseProfile3DStable`.
+    """
+
+    def __init__(self, snr_mid: float = 5.0, snr_width: float = 1.0, **kwargs) -> None:
+        super().__init__(**kwargs)
+        if snr_width <= 0:
+            raise ValueError("snr_width must be positive")
+        self.snr_mid, self.snr_width = float(snr_mid), float(snr_width)
+
+    @staticmethod
+    def box_snr(counts: Tensor, mask: Tensor | None) -> Tensor:
+        """Summation snr per reflection, (B,), from the raw counts with the box median as background."""
+        c = counts.reshape(counts.shape[0], -1).float()
+        m = torch.ones_like(c, dtype=torch.bool) if mask is None else mask.reshape(c.shape[0], -1).bool()
+        b = torch.nanmedian(torch.where(m, c, torch.full_like(c, float("nan"))), dim=-1).values.nan_to_num(0.0)
+        excess = ((c - b[:, None]) * m).sum(-1)
+        return excess / torch.sqrt((c * m).sum(-1) + 1.0)
+
+    def strong_weight(self, counts: Tensor | None, mask: Tensor | None) -> Tensor | None:
+        if counts is None:
+            return None
+        with torch.no_grad():
+            return torch.sigmoid((self.box_snr(counts, mask) - self.snr_mid) / self.snr_width)
+
+    def forward(self, x: Tensor, mc_samples: int = 1, metadata: dict | None = None, **kwargs) -> ProfileSurrogateOutput:
+        out = super().forward(x, mc_samples=mc_samples, metadata=metadata, **kwargs)
+        wr = self.strong_weight(kwargs.get("counts"), kwargs.get("mask"))
+        if wr is None:
+            return out
+        wr = wr.to(out.zp)
+        zp = wr[None, :, None] * out.zp + (1 - wr[None, :, None]) * out.zp.detach()
+        mp = wr[:, None] * out.mean_profile + (1 - wr[:, None]) * out.mean_profile.detach()
+        return ProfileSurrogateOutput(zp=zp, mean_profile=mp, loc=out.loc, scale=out.scale, kl=out.kl)
+
+
+class StreakPoseProfile3DParametric(StreakPoseProfile3DStrong):
+    """`streak_pose_profile_3d_strong` with the shape network replaced by a closed form in r and zeta.
+
+    Per component k, with r the radius over the beam-centre radius,
+
+        a_k = cap tanh( sqrt(a0_k^2 + (a1_k r)^2) / cap ),   c_k likewise from c0_k, c1_k,
+        s_k = cap_t tanh( t_k / (max(|zeta|, zeta_min) cap_t) ),
+        w = softmax(logits),   shift a global 2-vector, bounded by max_shift,
+
+    with a0, a1, c0, c1, t positive through softplus: 6 K + 2 numbers in all.
+    The width at large r then follows from the width at mid r, where the
+    strong reflections are, instead of from whatever reflections dominate
+    there. The axis stays the analytic azimuth, as in every streak model.
+    Starts at the widths `streak_pose_profile_3d` starts at, with a1 = c1 = 0.1 px.
+
+    Args:
+        **kwargs: As `StreakPoseProfile3DStrong`; `geom_hidden` is accepted and unused.
+    """
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        K = self.K
+        # the starting widths of the network form: its last bias, unpacked as there
+        b0 = self.shape_head[-1].bias.detach()
+        # uncapped, since shape3 applies the cap after the closed form
+        a_init = self.cap * torch.atanh((self._width(b0[:K]) / self.cap).clamp(max=0.999))
+        c_init = self.cap * torch.atanh((self._width(b0[K : 2 * K]) / self.cap).clamp(max=0.999))
+        t_init = F.softplus(b0[2 * K : 3 * K])  # t_k: the rocking width at |zeta| = 1 before the cap
+
+        def inv_softplus(y):
+            return torch.log(torch.expm1(torch.as_tensor(y, dtype=torch.float32)))
+
+        del self.shape_head
+        self.raw_a0 = nn.Parameter(inv_softplus(a_init.clamp_min(1e-3)))
+        self.raw_c0 = nn.Parameter(inv_softplus(c_init.clamp_min(1e-3)))
+        self.raw_a1 = nn.Parameter(torch.full((K,), float(inv_softplus(0.1))))
+        self.raw_c1 = nn.Parameter(torch.full((K,), float(inv_softplus(0.1))))
+        self.raw_t = nn.Parameter(inv_softplus(t_init.clamp_min(1e-3)))
+        self.logits = nn.Parameter(torch.zeros(K))
+        self.raw_shift = nn.Parameter(torch.zeros(2))
+
+    def shape3(self, metadata: dict, like: Tensor):
+        _, r, phi = detector_polar(metadata, self.beam_center)
+        r, phi = r.to(like), phi.to(like)
+        az = metadata["zeta"].reshape(-1).to(like).abs()
+        B = r.shape[0]
+        a = torch.sqrt(F.softplus(self.raw_a0) ** 2 + (F.softplus(self.raw_a1) * r[:, None]) ** 2)
+        c = torch.sqrt(F.softplus(self.raw_c0) ** 2 + (F.softplus(self.raw_c1) * r[:, None]) ** 2)
+        a = self.cap * torch.tanh(a / self.cap)
+        c = self.cap * torch.tanh(c / self.cap)
+        s_t = self.cap_t * torch.tanh(F.softplus(self.raw_t) / (az.clamp_min(self.zeta_min)[:, None] * self.cap_t))
+        log_w = self.logits.log_softmax(-1).expand(B, -1)
+        shift = (self.max_shift * torch.tanh(self.raw_shift / self.max_shift)).expand(B, -1)
+        return a, c, s_t, log_w, shift, phi
+
+
+def _chain_arg_names(cls) -> tuple[str, ...]:
+    """Explicit constructor arguments of `cls` and of each streak_pose class it forwards **kwargs to."""
+    import inspect
+
+    names: set[str] = set()
+    for c in cls.__mro__:
+        if not (isinstance(c, type) and issubclass(c, StreakPoseProfileSurrogate)):
+            continue
+        params = inspect.signature(c.__init__).parameters
+        names |= {n for n, p in params.items() if n != "self" and p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)}
+    return tuple(sorted(names))
+
+
+# the factory validates config args against `arg_names` when a class forwards **kwargs
+for _cls in (StreakPoseProfile3DStable, StreakPoseProfile3DStrong, StreakPoseProfile3DParametric):
+    _cls.arg_names = _chain_arg_names(_cls)
+del _cls

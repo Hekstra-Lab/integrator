@@ -36,6 +36,9 @@ from integrator.model.distributions import (
 from integrator.model.distributions.learned_geom_prior import GMMGeomPriorSurrogate, LearnedBasisGeomPriorSurrogate
 from integrator.model.distributions.streak_pose_profile import (
     StreakPoseProfile3D,
+    StreakPoseProfile3DParametric,
+    StreakPoseProfile3DStable,
+    StreakPoseProfile3DStrong,
     StreakPoseProfileSurrogate,
 )
 from integrator.model.distributions.quasiconformal_profile import (
@@ -191,6 +194,9 @@ REGISTRY = {
         "streak_kmix_pose_profile": StreakKMixPoseProfileSurrogate,
         "streak_pose_profile": StreakPoseProfileSurrogate,
         "streak_pose_profile_3d": StreakPoseProfile3D,
+        "streak_pose_profile_3d_stable": StreakPoseProfile3DStable,
+        "streak_pose_profile_3d_strong": StreakPoseProfile3DStrong,
+        "streak_pose_profile_3d_parametric": StreakPoseProfile3DParametric,
         "streak_kmix_v2_profile": StreakKMixV2ProfileSurrogate,
         "streak_kmix_v2_geom": StreakKMixV2GeomPriorSurrogate,
         "learned_basis_geom_prior_profile": LearnedBasisGeomPriorSurrogate,

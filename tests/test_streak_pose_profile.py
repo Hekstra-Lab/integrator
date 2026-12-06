@@ -16,6 +16,7 @@ import pathlib
 import pytest
 import torch
 
+from integrator.model.distributions.profile_geometry import detector_polar
 from integrator.registry import REGISTRY
 from integrator.utils.factory_utils import construct_integrator
 
@@ -243,3 +244,136 @@ def test_3d_builds_through_the_factory_and_trains_profile_and_encoder():
     assert not dead, dead
     enc = model.encoders["profile"]
     assert sum(float(p.grad.abs().sum()) for p in enc.parameters() if p.grad is not None) > 0
+
+
+# ---- streak_pose_profile_3d_stable / _strong / _parametric (arms A, C, D on 9b7c) ----
+
+KW3 = dict(input_dim=32, beam_center=BEAM3, output_dim=P3, profile_shape=(D3, S3, S3))
+
+
+def _surr(name, **kw):
+    return REGISTRY["surrogates"][name](**KW3, **kw)
+
+
+@pytest.mark.parametrize("name", ["streak_pose_profile_3d_stable", "streak_pose_profile_3d_strong",
+                                  "streak_pose_profile_3d_parametric"])
+def test_3d_variants_registered(name):
+    assert name in REGISTRY["surrogates"]
+
+
+def test_3d_stable_is_the_same_profile():
+    torch.manual_seed(2)
+    old, new = _surr("streak_pose_profile_3d"), _surr("streak_pose_profile_3d_stable")
+    with torch.no_grad():
+        for p in old.shape_head.parameters():
+            p.normal_(0, 0.3)
+    new.shape_head.load_state_dict(old.shape_head.state_dict())
+    mask = torch.ones(B, P3)
+    mask[0, :200] = 0.0
+    z, x = 0.5 * torch.randn(4, B, 4), torch.zeros(B, 32)
+    with torch.no_grad():
+        a, b = old.profile(_metadata3(), mask, z, x), new.profile(_metadata3(), mask, z, x)
+    torch.testing.assert_close(b, a, rtol=1e-4, atol=1e-6)
+
+
+def _shape_grad(m, raw_t, t):
+    # a rocking curve centred inside frame 0, which is masked: the component's valid mass is a far tail
+    m.zero_grad()
+    with torch.no_grad():
+        m.shape_head[-1].bias[2 * m.K : 3 * m.K] = raw_t
+    mask = torch.ones(B, P3)
+    mask[:, : S3 * S3] = 0.0
+    p = m.profile(_metadata3(t=torch.full((B,), t)), mask, torch.zeros(1, B, 4), torch.zeros(B, 32))
+    torch.manual_seed(0)
+    (p * torch.rand_like(p)).sum().backward()
+    g = torch.cat([q.grad.reshape(-1) for q in m.shape_head.parameters()])
+    return float(g.abs().max()), bool(torch.isfinite(g).all())
+
+
+def test_3d_stable_gradient_is_bounded_where_the_original_overflows():
+    # measured on 9b7c: 1e26 gradients at epoch 4, whose float32 norm overflowed and zeroed every step after
+    old, new = _surr("streak_pose_profile_3d"), _surr("streak_pose_profile_3d_stable")
+    new.shape_head.load_state_dict(old.shape_head.state_dict())
+    g_old, _ = _shape_grad(old, -3.0, 0.5)
+    g_new, finite = _shape_grad(new, -3.0, 0.5)
+    assert g_old > 1e15
+    assert finite and g_new < 10.0
+
+
+def test_3d_stable_pose_scale_is_bounded_and_kl_is_closed_form():
+    m = _surr("streak_pose_profile_3d_stable", pose_scale_max=1.0, pose_scale_init=0.9)
+    x = torch.randn(B, 32)
+    with torch.no_grad():
+        m.pose_head.bias[4:] = 50.0
+        q = m.posterior(x)
+        out = m(x, mc_samples=2, metadata=_metadata3(), mask=torch.ones(B, P3))
+    assert float(q.scale.max()) <= 1.0 + 2e-4
+    want = 0.5 * (q.loc**2 + q.scale**2 - 1 - 2 * q.scale.log()).sum(-1)
+    torch.testing.assert_close(out.kl, want)
+    torch.testing.assert_close(out.zp.sum(-1), torch.ones(2, B))
+
+
+def _counts3(bright):
+    torch.manual_seed(0)
+    c = torch.poisson(torch.full((B, P3), 2.0))
+    c[:, S3 * S3 + (S3 * S3) // 2] += bright
+    return c
+
+
+def test_3d_strong_has_the_same_value_and_stops_weak_gradient():
+    torch.manual_seed(3)
+    m = _surr("streak_pose_profile_3d_strong", snr_mid=5.0, snr_width=0.1)
+    x, mask = torch.randn(B, 32), torch.ones(B, P3)
+    ref = _surr("streak_pose_profile_3d_stable")
+    ref.load_state_dict(m.state_dict())
+    weak = _counts3(0.0)  # _counts3 reseeds, so draw it before seeding the pose samples
+    torch.manual_seed(4)
+    a = m(x, mc_samples=3, metadata=_metadata3(), mask=mask, counts=weak)
+    torch.manual_seed(4)
+    b = ref(x, mc_samples=3, metadata=_metadata3(), mask=mask)
+    torch.testing.assert_close(a.zp, b.zp)
+    snr_weak = m.box_snr(_counts3(0.0), mask)
+    snr_strong = m.box_snr(_counts3(3000.0), mask)
+    assert float(snr_weak.max()) < 2.0 < 20.0 < float(snr_strong.min())
+
+    def grad(counts):
+        m.zero_grad()
+        out = m(x, mc_samples=2, metadata=_metadata3(), mask=mask, counts=counts)
+        (out.zp * torch.rand_like(out.zp)).sum().backward()
+        return sum(float(p.grad.abs().sum()) for p in m.shape_head.parameters())
+
+    assert grad(_counts3(0.0)) < 1e-6 * grad(_counts3(3000.0))
+
+
+def test_3d_parametric_widths_grow_with_radius_and_nothing_is_dead():
+    m = _surr("streak_pose_profile_3d_parametric")
+    assert not hasattr(m, "shape_head")
+    md = _metadata3()
+    a, c, s_t, log_w, shift, _ = m.shape3(md, torch.zeros(1))
+    _, r, _ = detector_polar(md, BEAM3)
+    order = torch.argsort(r)
+    assert bool((a[order][1:] >= a[order][:-1] - 1e-6).all())
+    x, mask = torch.randn(B, 32), torch.ones(B, P3)
+    out = m(x, mc_samples=2, metadata=md, mask=mask, counts=_counts3(3000.0))
+    torch.testing.assert_close(out.zp.sum(-1), torch.ones(2, B))
+    (out.zp * torch.rand_like(out.zp)).sum().backward()
+    dead = [n for n, p in m.named_parameters() if p.grad is None or float(p.grad.abs().sum()) == 0]
+    assert not dead, dead
+
+
+ARM_CFGS = ["hewl9b7c_streak_pose_3d_stable_f720", "hewl9b7c_streak_pose_3d_stable_bg_f720",
+            "hewl9b7c_streak_pose_3d_strong_f720", "hewl9b7c_streak_pose_3d_parametric_f720"]
+
+
+@pytest.mark.parametrize("stem", ARM_CFGS)
+def test_3d_arm_configs_build_and_train(stem):
+    yaml = pytest.importorskip("yaml")
+    path = ROOT / "configs" / "mono" / f"{stem}.yaml"
+    model = construct_integrator(yaml.safe_load(path.read_text())).train()
+    model._build_optimizer()
+    qp = model.surrogates["qp"]
+    counts = _counts3(300.0)
+    out = model(counts, counts.clone().unsqueeze(-1), torch.ones(B, P3, 1), _metadata3())
+    out["forward_out"]["rates"].sum().backward()
+    dead = [n for n, p in qp.named_parameters() if p.grad is None or float(p.grad.abs().sum()) == 0]
+    assert not dead, dead

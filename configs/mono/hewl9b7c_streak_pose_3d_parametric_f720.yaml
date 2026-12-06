@@ -1,0 +1,146 @@
+# Arm D. Arm C with qp = streak_pose_profile_3d_parametric: the shape network replaced by
+# a_k = sqrt(a0_k^2 + (a1_k r)^2), c_k likewise, rocking sd t_k / |zeta|, global weights and shift (6 K + 2
+# numbers), so the width at large radius follows from the width where the strong reflections are.
+# On the first 720 frames of hewl_9b7c (scaling_dataset_f720, scripts/mono/subset_frames.py); score with
+# --process-cfg scaling_dataset_f720/processing_config.yaml. refl_file stays the full reflections_.refl,
+# whose rows the prediction writer selects by the kept refl_ids.
+mode: monochromatic
+integrator:
+  name: svae
+  args:
+    encoder_out: 32
+    mc_samples: 100
+    predict_keys:
+    - refl_ids
+    - is_test
+    - qi_mean
+    - qi_var
+    - qbg_mean
+    - qbg_var
+    - intensity.prf.value
+    - intensity.prf.variance
+    - intensity.sum.value
+    - intensity.sum.variance
+    - background.mean
+    - d
+    - H
+    - K
+    - L
+    data_dim: 3d
+    d: 3
+    h: 21
+    w: 21
+    gate: responsibility
+encoders:
+- name: profile_encoder
+  args:
+    data_dim: 3d
+    encoder_out: 32
+    conv1_out_channels: 16
+    conv2_out_channels: 32
+    dropout: 0.0
+    input_shape:
+    - 3
+    - 21
+    - 21
+    output_activation: none
+- name: intensity_encoder
+  args:
+    data_dim: 3d
+    encoder_out: 32
+    conv1_out_channels: 16
+    conv2_out_channels: 32
+    conv3_out_channels: 64
+optimizer:
+  lr: 0.001
+  weight_decay: 0.0
+  lr_schedule: null
+  warmup_epochs: 5
+  lr_min: 1.0e-05
+surrogates:
+  qp:
+    name: streak_pose_profile_3d_parametric
+    args:
+      input_dim: 32
+      output_dim: 1323
+      beam_center:
+      - 2039.525348886683
+      - 2194.7467011214735
+      profile_shape:
+      - 3
+      - 21
+      - 21
+      n_components: 3
+      init_grid_scale: 1.0
+      pose_sd_u: 1.0
+      pose_sd_v: 1.0
+      pose_sd_psi_deg: 3.0
+      pose_sd_w: 0.25
+      frame_width_init: 0.3
+      zeta_min: 0.05
+      pose_scale_max: 1.0
+      pose_scale_init: 0.9
+      snr_mid: 5.0
+      snr_width: 1.0
+  qbg:
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      eps: 1.0e-06
+      k_min: 0.01
+      in_features: 32
+  qi:
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      eps: 1.0e-06
+      k_min: 0.01
+      in_features: 32
+loss:
+  name: monochromatic_wilson
+  args:
+    init_G: 3781.8
+    init_B: 7.5
+    b_min: 0.0
+    lp_correction: true
+    intensity_kl_weight: 1.0
+    background_kl_weight: 1.0
+    profile_kl_weight: 1.0
+    bg_rate: 1.0
+    bg_concentration: 1.0
+    n_bins: 1
+data_loader:
+  name: rotation_data
+  args:
+    data_dir: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/scaling_dataset_f720
+    batch_size: 2048
+    validation_split: 0.2
+    num_workers: 8
+    include_test: true
+    subset_size: null
+    resolution_cutoff: null
+    min_valid_pixels: 10
+    transform: anscombe
+    shoebox_file_names:
+      data_dir: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/scaling_dataset_f720
+      counts: counts.npy
+      masks: masks.npy
+      reference: metadata.npy
+trainer:
+  max_epochs: 50
+  accelerator: gpu
+  devices: 1
+  logger: true
+  precision: '32'
+  check_val_every_n_epoch: 5
+  log_every_n_steps: 1
+  deterministic: false
+  enable_checkpointing: true
+  gradient_clip_val: 1.0
+  gradient_clip_algorithm: norm
+checkpoint:
+  save_top_k: -1
+  monitor: val elbo
+  mode: min
+output:
+  refl_file: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/scaling_dataset/reflections_.refl
