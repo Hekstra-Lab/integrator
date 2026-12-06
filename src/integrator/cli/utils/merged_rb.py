@@ -51,6 +51,12 @@ so an observation does not vouch for itself and a reflection seen once keeps u =
 eta is then estimated from Sum u (y - x_h)^2 / v = Sum (n_h - 1), the Student-t scale
 equation, with the previous pass's u, so the outliers that are down-weighted do not
 also inflate every mate's variance.
+
+With `min_scale_frac` = f (default off), observations whose scale s_i is below f times the
+median scale are left out of the merge altogether, before the first pass. A scale model
+that can resolve a shadowed strip of the detector (on hewl_1118, the beamstop arm) sets
+s_i near 0 there; y_i = J_i / s_i is then J_i's noise divided by almost nothing, and one
+such observation alone in its reflection exports as that reflection's value.
 """
 
 from __future__ import annotations
@@ -198,6 +204,7 @@ class MergedRB:
     shell_edges: np.ndarray  # (n_shells + 1,) in 1/d^2
     obs_table: dict[str, np.ndarray] | None = None  # per observation, with return_obs
     student_t_dof: float | None = None
+    min_scale_frac: float | None = None
 
 
 def merge(
@@ -211,6 +218,7 @@ def merge(
     chunk: int = 65536,
     return_obs: bool = False,
     student_t_dof: float | None = None,
+    min_scale_frac: float | None = None,
 ) -> MergedRB:
     """Iterate weights, eta and the GLS merge from the model's own E[I_h].
 
@@ -225,9 +233,22 @@ def merge(
 
     `student_t_dof` (default None: the Gaussian GLS merge) merges each reflection's
     observations as Student-t with that many degrees of freedom (module docstring).
+
+    `min_scale_frac` (default None: every observation) leaves out observations with
+    scale below that fraction of the median scale; `n_obs` and `obs_table` then count
+    and list only the observations kept.
     """
     if student_t_dof is not None and not student_t_dof > 0:
         raise ValueError("student_t_dof must be positive")
+    if min_scale_frac is not None:
+        if not min_scale_frac > 0:
+            raise ValueError("min_scale_frac must be positive")
+        s_all = obs["scale"]
+        keep = s_all >= min_scale_frac * s_all.double().median().to(s_all.dtype)
+        n_all = s_all.shape[0]
+        obs = {k: (v[keep] if isinstance(v, Tensor) and v.shape[:1] == (n_all,) else v) for k, v in obs.items()}
+        logger.info("merged rb: scale below %g x median, %d of %d observations left out",
+                    min_scale_frac, int((~keep).sum()), n_all)
     if n_iter < 1:
         raise ValueError("n_iter must be at least 1")
     g = obs["asu_id"].cpu().numpy().astype(np.int64)
@@ -278,7 +299,7 @@ def merge(
         if student_t_dof is not None:
             table["u"] = u
     return MergedRB(I=x, sigI=sig, n_obs=n_obs, eta=eta, shell_edges=edges, obs_table=table,
-                    student_t_dof=student_t_dof)
+                    student_t_dof=student_t_dof, min_scale_frac=min_scale_frac)
 
 
 @torch.no_grad()

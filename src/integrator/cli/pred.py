@@ -114,6 +114,15 @@ def parse_args():
         "their mates lose weight. Give the export its own name. Off by default.",
     )
     parser.add_argument(
+        "--merged-rb-min-scale-frac",
+        type=float,
+        default=None,
+        help="With --write-merged-rb-mtz, leave out of the merge the observations whose "
+        "scale is below this fraction of the median scale (merged_rb.merge min_scale_frac), "
+        "e.g. 0.01 for a scale model that switches a shadowed region off. Give the export "
+        "its own name. Off by default.",
+    )
+    parser.add_argument(
         "--refine-atoms",
         type=str,
         default=None,
@@ -176,14 +185,15 @@ def parse_args():
 
 
 def _write_merged_rb(integrator, data_loader, metadata_path, crystal_yaml, out_path,
-                     obs_path=None, write_mtz=True, student_t_dof=None):
+                     obs_path=None, write_mtz=True, student_t_dof=None, min_scale_frac=None):
     """The merged rb export of a merging model (`integrator.cli.utils.merged_rb`).
 
     With `obs_path`, also the last pass's per-observation fit as a CSV (identifiers,
     J, y = J / s, variances, the scale and the merged value), for scoring the scale
     and the observation fits against a simulation's truth. `write_mtz=False` writes
     only that table, leaving an existing MTZ and its eta table untouched.
-    `student_t_dof` merges by Student-t instead of the Gaussian GLS (`merged_rb.merge`).
+    `student_t_dof` merges by Student-t instead of the Gaussian GLS (`merged_rb.merge`);
+    `min_scale_frac` leaves out observations whose scale is below that fraction of the median.
     """
     import csv
     from pathlib import Path
@@ -206,7 +216,7 @@ def _write_merged_rb(integrator, data_loader, metadata_path, crystal_yaml, out_p
     logger.info("merged rb: collecting observations")
     obs, x_model = collect_observations(integrator, loader, device)
     res = merge(obs, len(x_model), x_model, device=str(device), return_obs=obs_path is not None,
-                student_t_dof=student_t_dof)
+                student_t_dof=student_t_dof, min_scale_frac=min_scale_frac)
     if obs_path is not None:
         tab = res.obs_table
         with open(obs_path, "w", newline="") as fh:
@@ -545,6 +555,7 @@ def main():
                             obs_path=obs_path if need_obs else None,
                             write_mtz=need_rb,
                             student_t_dof=args.merged_rb_student_t_dof,
+                            min_scale_frac=args.merged_rb_min_scale_frac,
                         )
                 elif need_merged:
                     from integrator.cli.utils.merged_mtz_writer import (

@@ -36,7 +36,8 @@
 # its merged MTZ goes straight to phenix; MERGED_EXPORT=rb scores the merged rb export
 # instead of the conjugate posterior; MERGED_RB_STUDENT_T_DOF=<nu> merges that export as
 # Student-t (merged_rb_t<nu>.mtz, scored in merged_score_rb_t<nu>); MERGED_RB_OBS=1 also writes the rb
-# export's per-observation fit (<rb_name>.obs.csv). PHENIX_PDB swaps the start model. PHENIX_EFF1/PHENIX_EFF2 swap the effs, e.g. for
+# export's per-observation fit (<rb_name>.obs.csv); MERGED_RB_MIN_SCALE_FRAC=<f> leaves out observations with
+# scale below f x median (merged_rb_s<f>.mtz, scored in merged_score_rb_s<f>). PHENIX_PDB swaps the start model. PHENIX_EFF1/PHENIX_EFF2 swap the effs, e.g. for
 # the I-column variants, with REFINE_TAG keeping the two refinements apart.
 # PREDICT_ENV, PREDICT_EXPORT (deconv | rb | lc) and PREDICT_CONFIG set the predict
 # step's env, exported intensity and config (run_pipeline.py --predict-*). For
@@ -112,6 +113,7 @@ fi
     ${MERGED_EXPORT:+--merged-export "$MERGED_EXPORT"} \
     ${MERGED_RB_STUDENT_T_DOF:+--merged-rb-student-t-dof "$MERGED_RB_STUDENT_T_DOF"} \
     ${MERGED_RB_OBS:+--merged-rb-obs} \
+    ${MERGED_RB_MIN_SCALE_FRAC:+--merged-rb-min-scale-frac "$MERGED_RB_MIN_SCALE_FRAC"} \
     ${PHENIX_PDB:+--phenix-pdb "$PHENIX_PDB"} \
     ${PHENIX_EFF1:+--phenix-eff1 "$PHENIX_EFF1"} \
     ${PHENIX_EFF2:+--phenix-eff2 "$PHENIX_EFF2"}

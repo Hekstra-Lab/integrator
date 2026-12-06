@@ -159,6 +159,13 @@ def parse_args():
              "and scored in merged_score_rb_t<dof>, beside the Gaussian export. Off by default.",
     )
     p.add_argument(
+        "--merged-rb-min-scale-frac", type=float, default=None,
+        help="with --merged-export rb: leave out of the rb merge the observations whose scale "
+             "is below this fraction of the median (pred.py --merged-rb-min-scale-frac), written "
+             "as merged_rb_s<frac>.mtz and scored in merged_score_rb_s<frac>, beside the full "
+             "export. Off by default.",
+    )
+    p.add_argument(
         "--merged-rb-obs", action="store_true",
         help="with --merged-export rb: also write the rb export's per-observation fit "
              "(pred.py --write-merged-rb-obs) as <rb_name>.obs.csv beside the MTZ. With "
@@ -900,13 +907,16 @@ def run_merged_model(cfg, run_dir: Path, steps, args) -> None:
         e = epoch_of(ckpt)
         rb = getattr(args, "merged_export", "posterior") == "rb"
         dof = getattr(args, "merged_rb_student_t_dof", None) if rb else None
-        rb_name = "merged_rb" + (f"_t{dof:g}" if dof is not None else "")
+        smin = getattr(args, "merged_rb_min_scale_frac", None) if rb else None
+        rb_name = ("merged_rb" + (f"_t{dof:g}" if dof is not None else "")
+                   + (f"_s{smin:g}" if smin is not None else ""))
         mtz = pred_dir / f"epoch_{e:04d}" / (f"{rb_name}.mtz" if rb else "merged.mtz")
         if "predict" in steps:
             cmd = (f"python -m integrator.cli.pred -v --run-dir {run_dir} --ckpt {ckpt} "
                    f"--write-merged-mtz merged.mtz" + (f" --write-merged-rb-mtz {rb_name}.mtz" if rb else "")
                    + (f" --merged-rb-student-t-dof {dof:g} --write-merged-rb-obs" if dof is not None else "")
-                   + (" --write-merged-rb-obs" if rb and dof is None and getattr(args, "merged_rb_obs", False) else ""))
+                   + (" --write-merged-rb-obs" if rb and dof is None and getattr(args, "merged_rb_obs", False) else "")
+                   + (f" --merged-rb-min-scale-frac {smin:g}" if smin is not None else ""))
             run(in_env(cmd, pcfg.get("env")), dry=args.dry_run)
         work = mtz.parent / (rb_name.replace("merged_rb", "merged_score_rb") if rb else "merged_score")
         merged = work / "merged_0.mtz"

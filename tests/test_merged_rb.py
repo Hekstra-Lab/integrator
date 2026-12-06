@@ -176,3 +176,31 @@ def test_student_t_dof_must_be_positive():
     obs, I = _simulate(n_hkl=20)
     with pytest.raises(ValueError):
         merge(obs, len(I), x_init=I, student_t_dof=0.0)
+
+
+def test_min_scale_frac_leaves_out_shadowed_observations_and_is_off_by_default():
+    obs, I = _simulate(n_hkl=300, seed=8)
+    # a shadowed strip: the scale model sets s near 0 on 3% of the observations, whose
+    # counts are background only
+    g = np.random.default_rng(9)
+    shadow = g.random(len(obs["asu_id"])) < 0.03
+    sh = torch.as_tensor(shadow)
+    scale = obs["scale"].clone()
+    scale[sh] = 1e-4
+    counts = obs["counts"].clone()
+    counts[sh] = torch.poisson(obs["background"][sh, None].expand(-1, P) / 1.1)
+    shaded = {**obs, "scale": scale, "counts": counts}
+    plain = merge(shaded, len(I), x_init=I.copy(), n_iter=2, n_shells=4)
+    off = merge(shaded, len(I), x_init=I.copy(), n_iter=2, n_shells=4, min_scale_frac=None)
+    np.testing.assert_array_equal(plain.I, off.I)
+    cut = merge(shaded, len(I), x_init=I.copy(), n_iter=2, n_shells=4, min_scale_frac=0.01, return_obs=True)
+    assert len(cut.obs_table["y"]) == int((~shadow).sum())
+    assert cut.n_obs.sum() == int((~shadow).sum())
+    # the same merge as on the observations that were never shadowed
+    clean = {k: v[~sh] for k, v in obs.items()}
+    ref = merge(clean, len(I), x_init=I.copy(), n_iter=2, n_shells=4)
+    np.testing.assert_allclose(cut.I, ref.I, rtol=1e-10)
+    # and the shadowed observations had moved the full merge
+    assert np.abs(plain.I - ref.I).max() > np.abs(cut.I - ref.I).max()
+    with pytest.raises(ValueError):
+        merge(obs, len(I), x_init=I, min_scale_frac=0.0)
