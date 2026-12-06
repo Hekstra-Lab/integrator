@@ -40,6 +40,13 @@
 #                    phenix and the peaks land in epoch_*/noice/phenix_*.
 #
 #   MERGED=1 SKIP_PREDICT=1 ICE_RANGE="1.34 1.42" ./03_pipeline.sh /scratch/.../svaemerge
+#
+# SKIP_PREDICT=1 with MERGED=0 scores the preds*.refl files already under the
+# run's predictions_dir and needs no checkpoint: a reference run holding DIALS's
+# own integrated.refl (scripts/mono/subset_frames.py writes one) goes through
+# the identical scale -> merge -> phenix -> peaks chain.
+#
+#   SKIP_PREDICT=1 PROCESS_CFG=<subset>/processing_config.yaml ./03_pipeline.sh <subset>/dials_ref/run
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./env.sh
@@ -53,8 +60,11 @@ ICE_RANGE="${ICE_RANGE:-}"
 source "$MAMBA_SH"
 micromamba activate "$ENV_TRAIN"
 
-mapfile -t ckpts < <(python -m integrator.utils.checkpoints "$RUN_DIR" --scope "$SCORE_EPOCHS")
-[[ ${#ckpts[@]} -gt 0 ]] || { echo "ERROR: no checkpoint matched SCORE_EPOCHS=$SCORE_EPOCHS in $RUN_DIR" >&2; exit 1; }
+ckpts=()
+if [[ "$SKIP_PREDICT" != "1" || "$MERGED" == "1" ]]; then
+    mapfile -t ckpts < <(python -m integrator.utils.checkpoints "$RUN_DIR" --scope "$SCORE_EPOCHS")
+    [[ ${#ckpts[@]} -gt 0 ]] || { echo "ERROR: no checkpoint matched SCORE_EPOCHS=$SCORE_EPOCHS in $RUN_DIR" >&2; exit 1; }
+fi
 
 if [[ "$MERGED" == "1" ]]; then
     echo "===== merged MTZ ($SCORE_EPOCHS -> ${#ckpts[@]} checkpoint(s)) ====="
@@ -101,11 +111,15 @@ if [[ "$MERGED" == "1" ]]; then
     exit 0
 fi
 
-echo "===== predict ($SCORE_EPOCHS -> ${#ckpts[@]} checkpoint(s)) ====="
-for ckpt in "${ckpts[@]}"; do
-    echo "--- $(basename "$ckpt") ---"
-    integrator.predict -v --run-dir "$RUN_DIR" --ckpt "$ckpt" --write-refl
-done
+if [[ "$SKIP_PREDICT" == "1" ]]; then
+    echo "===== predict skipped (SKIP_PREDICT=1): scoring the preds*.refl already present ====="
+else
+    echo "===== predict ($SCORE_EPOCHS -> ${#ckpts[@]} checkpoint(s)) ====="
+    for ckpt in "${ckpts[@]}"; do
+        echo "--- $(basename "$ckpt") ---"
+        integrator.predict -v --run-dir "$RUN_DIR" --ckpt "$ckpt" --write-refl
+    done
+fi
 
 echo "===== post_config: write dials_phenix_cfg.yaml ====="
 python "$INTEGRATOR_ROOT/scripts/mono/post_config.py" \

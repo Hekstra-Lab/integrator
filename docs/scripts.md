@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-372 scripts.
+373 scripts.
 
 ## Start here
 
@@ -36,6 +36,7 @@ per job, and it lives in the repo".
 | `mono/post_config.py` | Write `dials_phenix_cfg.yaml` for one run: the reflection files to |
 | `mono/process_single.py` | Scale, merge, refine and peak-pick ONE reflection file. |
 | `mono/submit_jobs.py` | Submit the monochromatic training jobs for a set of configs. |
+| `mono/subset_frames.py` | A monochromatic shoebox dataset cut to its first frames, with the DIALS reference cut the same way. |
 
 ## Polychromatic chain
 
