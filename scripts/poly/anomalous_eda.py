@@ -28,10 +28,10 @@ I = careless's Iobs), as `scripts/sim_truth/score_merged_vs_truth.py` does, and 
   - the per-observation intensities J_ours against Iobs, and their ratio against wavelength and resolution;
   - a 2 x 2 factorial, {J_ours, Iobs} x {s_ours, Scale_careless}, each merged by the same inverse-variance mean
     on the Friedel-separate index and scored as CC(DANO_I, |F_calc(+)|^2 - |F_calc(-)|^2) by shell;
-  - with --write-mtz <dir>, two merged MTZs for the refinement chain, <dir>/j_ours_0.mtz and <dir>/iobs_0.mtz:
-    y_i = J_i / s_i and y_i = Iobs_i / s_i, over the same matched observations and with our scale s_i, each
-    merged as the rb export merges (`integrator.cli.utils.merged_rb`: eta per shell, GLS on asu_id, F by
-    French-Wilson), so the two differ only in the per-observation intensity. --min-scale-frac f leaves out
+  - with --write-mtz <dir>, four merged MTZs for the refinement chain, <dir>/{j_ours,iobs}_0.mtz with our scale
+    s_i and <dir>/{j_ours,iobs}_careless_scale_0.mtz with careless's Scale_i, y_i = (J_i or Iobs_i) / scale, over
+    the same matched observations, each merged as the rb export merges (`integrator.cli.utils.merged_rb`: eta per
+    shell, GLS on asu_id, F by French-Wilson), so they differ only in the intensity and the scale. --min-scale-frac f leaves out
     observations with s_i below f times the median, as pred.py --merged-rb-min-scale-frac does.
 
 Usage (cluster, integrator-cuda-dev):
@@ -332,7 +332,7 @@ def obs(args) -> None:
 
 
 def write_swap_mtz(j: pl.DataFrame, args) -> None:
-    """<dir>/j_ours_0.mtz and <dir>/iobs_0.mtz: our scale with either per-observation intensity, rb-merged."""
+    """<dir>/{j_ours,iobs}[_careless_scale]_0.mtz: either intensity with either scale, rb-merged."""
     import yaml
 
     from integrator.cli.utils.merged_mtz_writer import (
@@ -364,9 +364,14 @@ def write_swap_mtz(j: pl.DataFrame, args) -> None:
     edges = np.quantile(inv_d2, np.linspace(0, 1, n_shells + 1))
     shell = np.clip(np.searchsorted(edges, inv_d2, side="right") - 1, 0, n_shells - 1)
     args.write_mtz.mkdir(parents=True, exist_ok=True)
+    sc = j["Scale"].to_numpy().astype(np.float64)[keep]
+    var_J = j["v_stat"].to_numpy()[keep] * s**2
+    J, Iobs, var_I = j["J"].to_numpy()[keep], j["Iobs"].to_numpy()[keep], j["SigIobs"].to_numpy()[keep] ** 2
     for name, y, v_stat in (
         ("j_ours", j["y"].to_numpy()[keep], j["v_stat"].to_numpy()[keep]),
-        ("iobs", j["Iobs"].to_numpy()[keep] / s, j["SigIobs"].to_numpy()[keep] ** 2 / s**2),
+        ("iobs", Iobs / s, var_I / s**2),
+        ("j_ours_careless_scale", J / sc, var_J / sc**2),
+        ("iobs_careless_scale", Iobs / sc, var_I / sc**2),
     ):
         y, v_stat = y.astype(np.float64), v_stat.astype(np.float64)
         x, wsum = _gls(y, v_stat, g, n_hkl)
@@ -402,7 +407,7 @@ def main() -> None:
     o.add_argument("--n-shells", type=int, default=10)
     o.add_argument("--out-prefix", default="anom_eda_")
     o.add_argument("--write-mtz", type=Path, default=None,
-                   help="write <dir>/j_ours_0.mtz and <dir>/iobs_0.mtz: our scale with J or Iobs, rb-merged")
+                   help="write <dir>/{j_ours,iobs}[_careless_scale]_0.mtz: J or Iobs with either scale, rb-merged")
     o.add_argument("--min-scale-frac", type=float, default=None,
                    help="with --write-mtz, leave out observations with scale below this fraction of the median")
     args = ap.parse_args()
