@@ -44,6 +44,17 @@ mis-scaled.
 Usage:
     uv run python scripts/write_unmerged_mtz.py <pred_dir> <out.mtz> \
         --spacegroup "P 43 21 2" --cell 79.41 79.41 37.84 90 90 90
+
+With a merged rb export's per-observation table (`pred.py --write-merged-rb-obs`,
+`<epoch>/merged_rb.obs.csv`) in place of <pred_dir>, it writes that export's
+per-observation profile fit J_i (the model's profile and background, J_i estimates
+s_i I_h) with variance v_stat_i s_i^2, unscaled, as an unmerged MTZ with the
+columns careless reads (H, K, L, BATCH, I, SIGI, xcal, ycal, wavelength), through
+`integrator.io.mtz_io.write_mtz_from_preds`. That hands careless our intensities in
+place of an integrator's:
+
+    python scripts/write_unmerged_mtz.py <epoch>/merged_rb.obs.csv <out.mtz> \
+        --reference <data_dir>/metadata_merge.pt --data-dir <data_dir>
 """
 
 from __future__ import annotations
@@ -72,6 +83,14 @@ def parse_args() -> argparse.Namespace:
         help="DIALS experiments file to read cell and space group from",
     )
     p.add_argument(
+        "--reference", type=Path, default=None,
+        help="with a merged_rb.obs.csv: the loader's reference file (refl_ids index its rows)",
+    )
+    p.add_argument(
+        "--data-dir", type=Path, default=None,
+        help="with a merged_rb.obs.csv: the dataset directory holding dataset.yaml",
+    )
+    p.add_argument(
         "--unscaled",
         action="store_true",
         help="write qi_mean without the per-observation scale, to show what "
@@ -80,8 +99,33 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+def write_rb_obs(a) -> None:
+    """The rb export's per-observation J_i, unscaled, as an unmerged MTZ for careless."""
+    import polars as pl
+
+    from integrator.io.mtz_io import write_mtz_from_preds
+
+    if a.reference is None or a.data_dir is None:
+        raise SystemExit("a merged_rb.obs.csv needs --reference and --data-dir")
+    t = pl.read_csv(a.pred_dir, columns=["refl_ids", "J", "v_stat", "scale"])
+    s = t["scale"].to_numpy().astype(np.float64)
+    pred = {
+        "refl_ids": t["refl_ids"].to_numpy().astype(np.int64),
+        "J": t["J"].to_numpy().astype(np.float64),
+        # v_stat is the variance of y = J / s
+        "var_J": t["v_stat"].to_numpy().astype(np.float64) * s**2,
+        "qbg_mean": np.zeros(t.height),
+    }
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    write_mtz_from_preds(pred, a.reference, a.data_dir, a.out, intensity_key="J", variance_key="var_J")
+    print(f"  {t.height:,} rb observations -> {a.out}")
+
+
 def main() -> None:
     a = parse_args()
+    if a.pred_dir.suffix == ".csv":
+        write_rb_obs(a)
+        return
     import polars as pl
     import reciprocalspaceship as rs
 
