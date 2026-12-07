@@ -228,7 +228,7 @@ def obs(args) -> None:
                           "La": ap[:, 2], "sign": ip % 2, "Iobs": p["Iobs"].to_numpy().astype(float),
                           "SigIobs": p["SigIobs"].to_numpy().astype(float), "Scale": p["Scale"].to_numpy().astype(float),
                           "pi": np.arange(len(p))})
-        same = (pl.col("Iobs") - pl.col("intensity_sum_value")).abs() <= 1e-4 * pl.col("Iobs").abs() + 1e-3
+        same = (pl.col("Iobs") - pl.col(args.match_column)).abs() <= 1e-4 * pl.col("Iobs").abs() + 1e-3
         ac = t.filter(~pl.col("centric")).join(P, on=["img", "Ha", "Ka", "La", "sign"]).filter(same)
         ce = t.filter(pl.col("centric")).join(P.drop("sign"), on=["img", "Ha", "Ka", "La"]).filter(same)
         j = pl.concat([ac, ce], how="diagonal_relaxed").unique("pi", keep="first").unique("refl_ids", keep="first")
@@ -405,6 +405,9 @@ def main() -> None:
     o.add_argument("--reference", type=Path, required=True, help="the loader's reference file, e.g. metadata_merge.pt")
     o.add_argument("--predictions", type=Path, required=True, help="careless <base>_predictions_0.mtz")
     o.add_argument("--n-shells", type=int, default=10)
+    o.add_argument("--match-column", default="intensity_sum_value",
+                   help="rb-table column careless's Iobs must equal for a row to match: intensity_sum_value "
+                        "(laue-dials input, default) or J (careless run on the rb export's J)")
     o.add_argument("--out-prefix", default="anom_eda_")
     o.add_argument("--write-mtz", type=Path, default=None,
                    help="write <dir>/{j_ours,iobs}[_careless_scale]_0.mtz: J or Iobs with either scale, rb-merged")
