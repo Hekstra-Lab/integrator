@@ -58,8 +58,8 @@ def parse_args():
         action="store_true",
         help=(
             "write the Rao-Blackwellized intensity and sigma (i_rb/var_rb) into the "
-            "MTZ instead of the posterior mean and variance; needs those columns in "
-            "predict_keys"
+            "MTZ, and with --write-refl into the .refl, instead of the posterior "
+            "mean and variance; i_rb/var_rb are added to predict_keys when absent"
         ),
     )
     parser.add_argument(
@@ -194,6 +194,13 @@ def main():
     logger.info("Starting Predictions")
 
     config, checkpoints, pred_dir = _resolve_sources(args)
+    if args.rb_export:
+        from integrator.model.integrators.base_integrator import DEFAULT_PREDICT_KEYS
+
+        iargs = config["integrator"]["args"]
+        keys = iargs.get("predict_keys", "default")
+        keys = list(DEFAULT_PREDICT_KEYS if keys == "default" else keys)
+        iargs["predict_keys"] = keys + [k for k in ("i_rb", "var_rb") if k not in keys]
     logger.info(
         "Found %d checkpoint(s); predictions -> %s", len(checkpoints), pred_dir
     )
@@ -286,6 +293,7 @@ def main():
                 epoch=epoch,
                 filetype="parquet",
                 expt_file=args.refl_expt,
+                **({"intensity_key": "i_rb", "variance_key": "var_rb"} if args.rb_export else {}),
             )
 
         if args.write_mtz:

@@ -74,14 +74,21 @@ def write_refl_from_preds(
     epoch: int,
     filetype: Literal["pt", "parquet"],
     expt_file=None,
+    intensity_key: str = "qi_mean",
+    variance_key: str = "qi_var",
 ):
     """Write per-epoch predictions back into a copy of the source `.refl`.
 
     `expt_file` is forwarded to `write_refl_with_predictions`, which rewrites the
     output table's experiment identifiers to match that `.expt`. Defaults to
     `None`, leaving the source table's identifiers untouched.
+
+    `intensity_key`/`variance_key` name the columns written as the intensity
+    and its variance; the defaults are the posterior mean and variance, and
+    `i_rb`/`var_rb` writes the Rao-Blackwellized profile fit instead.
     """
-    data = get_pred_files(ckpt_dir=ckpt_dir, filetype=filetype)
+    extra = tuple(k for k in (intensity_key, variance_key) if k not in ("qi_mean", "qi_var"))
+    data = get_pred_files(ckpt_dir=ckpt_dir, filetype=filetype, extra_columns=extra)
 
     # Exclude coset reflections
     if "is_coset" in data:
@@ -98,8 +105,8 @@ def write_refl_from_preds(
         refl_file=refl_file,
         out_file=fname,
         refl_ids=pred_df["refl_ids"].to_numpy(),
-        i_value=pred_df["qi_mean"].to_numpy(),
-        i_variance=pred_df["qi_var"].to_numpy(),
+        i_value=pred_df[intensity_key].to_numpy(),
+        i_variance=pred_df[variance_key].to_numpy(),
         bg_mean=pred_df["qbg_mean"].to_numpy(),
         expt_file=expt_file,
     )

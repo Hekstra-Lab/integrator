@@ -47,6 +47,15 @@
 # the identical scale -> merge -> phenix -> peaks chain.
 #
 #   SKIP_PREDICT=1 PROCESS_CFG=<subset>/processing_config.yaml ./03_pipeline.sh <subset>/dials_ref/run
+#
+# RB_EXPORT=1 (MERGED=0) writes the Rao-Blackwellized profile fit i_rb/var_rb as
+# the .refl intensity and variance in place of qi_mean/qi_var (predict
+# --rb-export). Predictions go to <predictions_dir>/rb/epoch_*, so the
+# posterior-mean outputs are left as they are, and only the .refl files under
+# rb/ are scored, through dials_phenix_cfg_rb.yaml; DIALS, phenix and the peaks
+# land in rb/epoch_*/dials. merging_stats.csv is not emitted for them.
+#
+#   RB_EXPORT=1 SCORE_EPOCHS=49 PROCESS_CFG=... ./03_pipeline.sh /scratch/.../run
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./env.sh
@@ -56,6 +65,7 @@ SCORE_EPOCHS="${SCORE_EPOCHS:-last}"
 MERGED="${MERGED:-0}"
 SKIP_PREDICT="${SKIP_PREDICT:-0}"
 ICE_RANGE="${ICE_RANGE:-}"
+RB_EXPORT="${RB_EXPORT:-0}"
 
 source "$MAMBA_SH"
 micromamba activate "$ENV_TRAIN"
@@ -117,15 +127,28 @@ else
     echo "===== predict ($SCORE_EPOCHS -> ${#ckpts[@]} checkpoint(s)) ====="
     for ckpt in "${ckpts[@]}"; do
         echo "--- $(basename "$ckpt") ---"
-        integrator.predict -v --run-dir "$RUN_DIR" --ckpt "$ckpt" --write-refl
+        if [[ "$RB_EXPORT" == "1" ]]; then
+            pred_dir=$(python -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["predictions_dir"])' "$RUN_DIR/run_paths.yaml")
+            integrator.predict -v --run-dir "$RUN_DIR" --ckpt "$ckpt" --write-refl \
+                --rb-export --out-dir "$pred_dir/rb"
+        else
+            integrator.predict -v --run-dir "$RUN_DIR" --ckpt "$ckpt" --write-refl
+        fi
     done
 fi
 
-echo "===== post_config: write dials_phenix_cfg.yaml ====="
-python "$INTEGRATOR_ROOT/scripts/mono/post_config.py" \
-    --run-dir "$RUN_DIR" --process-cfg "$PROCESS_CFG"
-
-cfg="$RUN_DIR/dials_phenix_cfg.yaml"
+if [[ "$RB_EXPORT" == "1" ]]; then
+    cfg="$RUN_DIR/dials_phenix_cfg_rb.yaml"
+    echo "===== post_config: write $(basename "$cfg") ====="
+    python "$INTEGRATOR_ROOT/scripts/mono/post_config.py" \
+        --run-dir "$RUN_DIR" --process-cfg "$PROCESS_CFG" \
+        --refl-glob "rb/**/preds*.refl" --out "$cfg"
+else
+    echo "===== post_config: write dials_phenix_cfg.yaml ====="
+    python "$INTEGRATOR_ROOT/scripts/mono/post_config.py" \
+        --run-dir "$RUN_DIR" --process-cfg "$PROCESS_CFG"
+    cfg="$RUN_DIR/dials_phenix_cfg.yaml"
+fi
 [[ -f "$cfg" ]] || { echo "ERROR: post_config did not write $cfg" >&2; exit 1; }
 n=$(python -c 'import sys,yaml; print(len(yaml.safe_load(open(sys.argv[1]))["refl_files"]))' "$cfg")
 echo "===== DIALS/phenix/peaks over $n refl file(s) ====="
@@ -134,7 +157,9 @@ for ((i = 0; i < n; i++)); do
     python "$INTEGRATOR_ROOT/scripts/mono/process_single.py" --config "$cfg" --index "$i"
 done
 
-echo "===== emit merging_stats.csv ====="
-python "$INTEGRATOR_ROOT/scripts/mono/emit_merging_stats.py" --run-dir "$RUN_DIR"
+if [[ "$RB_EXPORT" != "1" ]]; then
+    echo "===== emit merging_stats.csv ====="
+    python "$INTEGRATOR_ROOT/scripts/mono/emit_merging_stats.py" --run-dir "$RUN_DIR"
+fi
 
 echo "===== done: $RUN_DIR ====="

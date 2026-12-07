@@ -124,6 +124,12 @@ def parse_args():
         "with the model writer's column labels, with no DIALS step.",
     )
     parser.add_argument(
+        "--refl-glob",
+        type=str,
+        default="**/preds*.refl",
+        help="Which .refl files under the predictions dir to score.",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         default=None,
@@ -247,7 +253,7 @@ def main():
     logger.info(f"Prediction directory: {pred_dir}")
 
     # get per-observation .refl files or mtz files
-    refl_files = sorted(x.as_posix() for x in pred_dir.glob("**/preds*.refl"))
+    refl_files = sorted(x.as_posix() for x in pred_dir.glob(args.refl_glob))
     if args.merged_mtz is not None:
         merged_mtzs = [str(Path(args.merged_mtz).resolve())]
     else:
