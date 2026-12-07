@@ -164,6 +164,13 @@ class SVAEMergingIntegrator(AmortizedMergingIntegrator):
             float(getattr(cfg, "responsibility_gate_init", -2.0)),
         )
 
+    def _rate_scale(self, scale: Tensor, n_samples: int) -> Tensor:  # noqa: ARG002
+        """The scale the pixel rate uses, broadcast against `(S, B)` samples of I_h.
+
+        Here the merge's scale itself; `svae_merging_stochastic_scale` draws it.
+        """
+        return scale.unsqueeze(0)
+
     def _gate(self, x_k_i: Tensor) -> Tensor:
         """Signal-encoder gate: `(B,)` scalar, or `(B, P)` when per-pixel."""
         g = self.responsibility_head(x_k_i)
@@ -579,7 +586,7 @@ class SVAEMergingIntegrator(AmortizedMergingIntegrator):
         # Sample I_h once per HKL, broadcast to its observations.
         zI_h = qi_h.rsample([self.mc_samples]).clamp(min=1e-10)
         zI = zI_h[:, inverse]
-        zI_scaled = (scale.unsqueeze(0) * zI).unsqueeze(-1).permute(1, 0, 2)
+        zI_scaled = (self._rate_scale(scale, zI.shape[0]) * zI).unsqueeze(-1).permute(1, 0, 2)
         zbg = qbg.rsample([self.mc_samples]).unsqueeze(-1).permute(1, 0, 2)
         _, _, zp = self._profile_terms(qp, b, device)
         rate = zI_scaled * zp + zbg

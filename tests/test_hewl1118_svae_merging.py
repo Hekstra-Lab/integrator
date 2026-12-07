@@ -123,3 +123,68 @@ def test_input_standardization_off_is_unchanged_and_on_is_applied():
     assert torch.allclose(feats[:, 5], torch.sin(math.pi * mm_x), atol=1e-4)
     with pytest.raises(ValueError):
         _scale(input_mean=stats["input_mean"])
+
+
+def test_stochastic_scale_config_builds_trains_and_adds_the_scale_entropy():
+    """`_enc_std_stoch`: svae_merging_stochastic_scale, the `_enc_std` config but for integrator.name."""
+    import yaml
+
+    from integrator.model.scaling.chebyshev_scale import LaueMLPScaleStochastic
+
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc_std_stoch.yaml").read_text())
+    model = construct_integrator(cfg).train()
+    assert type(model).__name__ == "SVAEMergingStochasticScaleIntegrator"
+    assert isinstance(model.scale_fn, LaueMLPScaleStochastic)
+    assert model.scale_fn.standardize and model.scale_fn.pe_use_image
+    assert math.isclose(float(model.scale_fn.sd_head.bias), math.log(0.05), rel_tol=1e-6)
+    counts, shoebox, mask, md = _batch()
+    torch.manual_seed(0)
+    out = model._step((counts, shoebox, mask, md), "train")
+    loss = out["loss"]
+    assert torch.isfinite(loss)
+    neg_h = -model.scale_fn.last_log_sd.mean()
+    assert math.isclose(float(neg_h), -math.log(0.05), rel_tol=1e-5)  # constant width head at init
+    loss.backward()
+    for name, mod in (("qp", model.surrogates["qp"]), ("profile encoder", model.encoders["profile"]),
+                      ("scale", model.scale_fn)):
+        dead = [n for n, p in mod.named_parameters() if p.requires_grad and (p.grad is None or float(p.grad.abs().sum()) == 0)]
+        assert not dead, (name, dead)
+    # the entropy term is exactly scale_entropy_weight * (-mean log sd): same draws, weight 1 against 0
+    model.zero_grad()
+    model.scale_entropy_weight = 0.0
+    torch.manual_seed(0)
+    loss0 = model._step((counts, shoebox, mask, md), "train")["loss"]
+    assert torch.allclose(loss - loss0, neg_h, rtol=1e-5, atol=1e-6)
+
+
+def test_stochastic_scale_mean_is_the_lognormal_mean_and_mu_is_the_parent_scale():
+    from integrator.model.scaling.chebyshev_scale import LaueMLPScale, LaueMLPScaleStochastic
+
+    kw = dict(hidden_dim=16, n_layers=2, lambda_min=0.97, lambda_max=1.25, beam_center=list(BEAM), r_max=1515.0,
+              d_min=1.81, n_images=1000, head_init_std=0.05, pe_frequencies=4)
+    torch.manual_seed(0)
+    det = LaueMLPScale(**kw)
+    sto = LaueMLPScaleStochastic(**kw, sd_init=0.3)
+    sto.load_state_dict({**sto.state_dict(), **det.state_dict()})
+    with torch.no_grad():
+        sto.sd_head.weight.normal_(std=0.1)
+        det.image_log_scale.weight.normal_()
+        sto.image_log_scale.weight.copy_(det.image_log_scale.weight)
+    g = torch.Generator().manual_seed(2)
+    n = 32
+    lam = 0.97 + 0.28 * torch.rand(n, generator=g)
+    x, y = 500 + 3000 * torch.rand(n, generator=g), 480 + 3000 * torch.rand(n, generator=g)
+    d = 1.81 + 5 * torch.rand(n, generator=g)
+    img = torch.randint(0, 1000, (n,), generator=g).float()
+    mean = sto(lam, x, y, d, img)
+    assert torch.allclose(torch.exp(sto.last_mu), det(lam, x, y, d, img), rtol=1e-5)
+    sd = torch.exp(sto.last_log_sd)
+    assert not torch.allclose(sd, sd[0].expand_as(sd))  # the width varies by observation
+    assert torch.allclose(mean, torch.exp(sto.last_mu + 0.5 * sd**2), rtol=1e-5)
+    torch.manual_seed(3)
+    draws = sto.rsample(200_000)
+    assert draws.shape == (200_000, n) and (draws > 0).all()
+    assert torch.allclose(draws.mean(0), mean, rtol=0.01)
+    assert torch.allclose(draws.log().std(0), sd, rtol=0.01)
+    with pytest.raises(ValueError):
+        LaueMLPScaleStochastic(**kw, sd_init=0.0)

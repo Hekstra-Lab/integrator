@@ -637,6 +637,12 @@ class IntegratorCfg:
     scale_laue_mlp_spectrum_degree: int = 0
     scale_laue_mlp_spectrum_init_from: str | None = None
     scale_laue_mlp_spectrum_freeze: bool = False
+    # `svae_merging_stochastic_scale` only. log s_i ~ N(mu_i, sd_i^2) from a second head of the Laue MLP;
+    # `scale_sd_init` is sd at initialisation. `scale_entropy_weight` multiplies the entropy of q(log s)
+    # in the loss, -mean_i log sd_i: 1 is a flat prior on log s (the ELBO up to a constant), 0 is
+    # careless config4's plain expected likelihood, under which sd is pushed towards zero.
+    scale_sd_init: float = 0.05
+    scale_entropy_weight: float = 1.0
     # `svae_merging` only. On, the Wilson rate is evaluated at EACH
     # observation's own wavelength and resolution and the resulting rates are
     # averaged over the reflection, instead of evaluating the rate once at the

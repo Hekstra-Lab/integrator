@@ -75,6 +75,10 @@ _N_COND = 3  # per-observation conditioning: [log scale, log lp|wavelength, d]
 class AmortizedMergingIntegrator(BaseIntegrator):
     """Per-HKL amortized variational intensity."""
 
+    # the class `scale_laue_mlp` builds; a subclass swaps in a variant with the
+    # same constructor (svae_merging_stochastic_scale)
+    laue_mlp_scale_cls = LaueMLPScale
+
     REQUIRED_ENCODERS = {
         "profile": configs.ProfileEncoderArgs,
         "k_i": configs.IntensityEncoderArgs,
@@ -252,7 +256,7 @@ class AmortizedMergingIntegrator(BaseIntegrator):
             n_abs_sh = 0
             if getattr(cfg, "scale_mlp_absorption", False):
                 n_abs_sh = (int(cfg.scale_sh_lmax) + 1) ** 2 - 1
-            self.scale_fn = LaueMLPScale(
+            self.scale_fn = self.laue_mlp_scale_cls(
                 hidden_dim=cfg.scale_mlp_hidden,
                 n_layers=cfg.scale_mlp_layers,
                 lambda_min=cfg.scale_lambda_min,

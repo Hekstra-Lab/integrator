@@ -686,6 +686,22 @@ class LaueMLPScale(nn.Module):
         Returns:
             scale: (B,) strictly positive scale factors.
         """
+        features = self._features(wavelength, x, y, d, image_num, absorption_sh)
+        log_s = self._finish_log_scale(
+            self.net(features).squeeze(-1), wavelength, image_num
+        )
+        return torch.exp(log_s.clamp(-15.0, 15.0))
+
+    def _features(
+        self,
+        wavelength: Tensor,
+        x: Tensor,
+        y: Tensor,
+        d: Tensor,
+        image_num: Tensor | None,
+        absorption_sh: Tensor | None,
+    ) -> Tensor:
+        """The MLP's input row per observation: plain columns, sinusoids, SH."""
         lam_norm = (wavelength - self.lam_mid) / self.lam_half
         x_norm = (x - self.beam_cx) / self.r_max
         y_norm = (y - self.beam_cy) / self.r_max
@@ -745,7 +761,12 @@ class LaueMLPScale(nn.Module):
             features = torch.cat(
                 [features, absorption_sh[:, self.abs_cols]], dim=-1
             )
-        log_s = self.net(features).squeeze(-1)
+        return features
+
+    def _finish_log_scale(
+        self, log_s: Tensor, wavelength: Tensor, image_num: Tensor | None
+    ) -> Tensor:
+        """Add the spectrum and the per-image offset to the MLP output, then centre."""
         if self.spectrum_degree > 0:
             log_s = log_s + self.spectrum.get_log_G(wavelength)
 
@@ -771,7 +792,70 @@ class LaueMLPScale(nn.Module):
                 m = self.running_log_mean
             log_s = log_s - m
 
-        return torch.exp(log_s.clamp(-15.0, 15.0))
+        return log_s
+
+
+class LaueMLPScaleStochastic(LaueMLPScale):
+    """`LaueMLPScale` whose output is a distribution, as careless's scale is.
+
+    careless's `MetadataScaler` ends in a two-unit layer read as
+    `Normal(loc, exp(raw) + eps)` and samples the scale `mc_samples` times per
+    step, so each observation carries its own learned scale width. Here
+
+        log s_i ~ N(mu_i, sd_i^2),
+
+    with `mu_i` exactly `LaueMLPScale`'s log-scale (MLP, spectrum, per-image
+    offset) and `log sd_i` a second linear head on the same last hidden layer.
+    Log-normal rather than careless's normal on the linear scale, so s stays
+    positive.
+
+    `forward` keeps the parent's contract -- one positive scale per
+    observation -- and returns the mean `E[s] = exp(mu + sd^2 / 2)`, which is
+    what the conjugate merge and the export use. It also leaves `mu` and
+    `log_sd` on the module for the integrator: `rsample` draws scales for the
+    pixel rate from them, and the integrator adds the entropy of q(log s).
+    The width head starts at a constant `sd_init` (zero weights), so at
+    initialisation the mean scale is the parent's times `exp(sd_init^2 / 2)`.
+    """
+
+    def __init__(self, *args, sd_init: float = 0.05, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not sd_init > 0:
+            raise ValueError("sd_init must be positive")
+        hidden = self.net[-1].in_features
+        self.sd_head = nn.Linear(hidden, 1)
+        nn.init.zeros_(self.sd_head.weight)
+        nn.init.constant_(self.sd_head.bias, math.log(sd_init))
+        self.last_mu: Tensor | None = None
+        self.last_log_sd: Tensor | None = None
+
+    def forward(
+        self,
+        wavelength: Tensor,
+        x: Tensor,
+        y: Tensor,
+        d: Tensor,
+        image_num: Tensor | None = None,
+        absorption_sh: Tensor | None = None,
+    ) -> Tensor:
+        features = self._features(wavelength, x, y, d, image_num, absorption_sh)
+        h = self.net[:-1](features)
+        mu = self._finish_log_scale(
+            self.net[-1](h).squeeze(-1), wavelength, image_num
+        ).clamp(-15.0, 15.0)
+        log_sd = self.sd_head(h).squeeze(-1).clamp(-7.0, 1.0)
+        self.last_mu, self.last_log_sd = mu, log_sd
+        return torch.exp((mu + 0.5 * torch.exp(2.0 * log_sd)).clamp(-15.0, 15.0))
+
+    def rsample(self, n: int) -> Tensor:
+        """(n, B) reparameterised scales from the last forward's mu and sd."""
+        if self.last_mu is None:
+            raise RuntimeError("rsample needs a forward pass first")
+        eps = torch.randn(
+            (n, *self.last_mu.shape), device=self.last_mu.device, dtype=self.last_mu.dtype
+        )
+        z = self.last_mu.unsqueeze(0) + torch.exp(self.last_log_sd).unsqueeze(0) * eps
+        return torch.exp(z.clamp(-15.0, 15.0))
 
 
 class LaueSpectralScale(nn.Module):
