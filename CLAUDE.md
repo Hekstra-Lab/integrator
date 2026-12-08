@@ -300,6 +300,26 @@ the partition. PDZ2 fits `gpu_test`; 9b7c does not and needs `gpu`.
 Paths baked in before the storage migration are stale, including inside other people's env scripts.
 A watcher that treats a transient `squeue` failure as completion will report success on an empty result; require several consecutive empty polls.
 
+### Do not hold a GPU idle
+
+FASRC reports every job that allocates a GPU and leaves it at 0% utilisation, and the idle hours count against the group's fairshare.
+In the week to 8 December 2026 that was 17 GPU-hours, almost all of it jobs waiting on a stalled lab_storage.
+
+- Request a GPU only for the step that uses it.
+  DIALS, phenix, careless's CPU steps, figures and plots go to `shared`, `sapphire` or `test`.
+- Score mono runs with `run_all.sh --cpu-scoring`: predict runs on the GPU (`PREDICT_ONLY=1`), and DIALS/phenix/peaks run as a dependent CPU job (`SKIP_PREDICT=1`).
+  Without the flag, the pipeline holds its GPU for about 1:45 per run, almost all of it CPU work.
+- Every GPU job script sources `scripts/env_check.sh` and calls `require_env` before activating the environment.
+  If the environment's python cannot `import torch` within `ENV_CHECK_TIMEOUT` seconds (default 300), the job exits with status 75 and releases the GPU.
+  Do not set `ENV_CHECK_TIMEOUT=0` to get past it; a failure means the storage is stalled, and the job would sit idle.
+  A new GPU job script calls `require_env` the same way.
+- After a partition outage or maintenance, and whenever a job has produced no output, test the environment on a compute node before submitting GPU work:
+  `srun -p test -c 1 --mem=2G -t 00:05:00 bash -c 'timeout 120 /n/lab_storage/hekstra_lab/people/aldama/micromamba/envs/integrator-cuda-dev/bin/python -c "import torch"'`.
+  Reading single files from the login node says nothing: on 7-8 December lab_storage served single files at once while python startup hung at the `site-packages` scan.
+- A running GPU job that shows near-zero `AveCPU` in `sstat -j <id>.batch` and an empty log after 10 minutes is stuck.
+  Cancel it rather than waiting for its wall time, and do not resubmit until the `srun` test above passes.
+  `jobstats <id>` gives the GPU utilisation FASRC reports.
+
 ## Where things are written down
 
 `docs/methods.md` -- how each dataset was processed, stage by stage, with the script and the parameter.
