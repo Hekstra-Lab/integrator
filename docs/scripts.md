@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-375 scripts.
+382 scripts.
 
 ## Start here
 
@@ -492,5 +492,17 @@ per job, and it lives in the repo".
 | script | what it does |
 |---|---|
 | `joint/sbc_joint_simulate.py` | Simulation-based calibration of the joint model, pixels to scaled and merged intensities, with every prior frozen. |
+
+## `scripts/sim_truth/perlmutter_mos1000`
+
+| script | what it does |
+|---|---|
+| `sim_truth/perlmutter_mos1000/common.sh` | Helpers sourced by the job scripts. |
+| `sim_truth/perlmutter_mos1000/config.sh` | Settings for the Perlmutter mosaicity datasets. Replace every <SET_ME ...> before submitting; |
+| `sim_truth/perlmutter_mos1000/install_datsimx.sh` | Install the datsimx simulation stack (cctbx + dxtbx, easyBragg's simtbx built with or without CUDA, datsimx, nanoBragg-noise) into one conda env. |
+| `sim_truth/perlmutter_mos1000/postprocess_cpu.sbatch` | CPU step, after the GPU step of the same array index: noisy_pc copy (braggaddnoise, photon counting), |
+| `sim_truth/perlmutter_mos1000/simulate_gpu.sbatch` | GPU step: datsimx renders one dataset (array task = row of datasets.tsv), one MPI rank per GPU. |
+| `sim_truth/perlmutter_mos1000/submit.sh` | Submit the four 1000-domain mosaicity datasets on Perlmutter: a GPU array (datsimx) and a CPU array |
+| `sim_truth/perlmutter_mos1000/truth_table.py` | Per-reflection truth from a datsimx `--noNoise --waveImg` run: one row per (shot, hkl). |
 
 `*` marks an entry point from the table at the top.

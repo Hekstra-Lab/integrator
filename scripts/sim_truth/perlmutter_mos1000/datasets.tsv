@@ -1,0 +1,8 @@
+# The four mosaicity datasets of scripts/sim_truth/grids/paper_full.tsv (laue-dials paper settings) with 1000 mosaic domains in place of 100.
+# One row per array task (task i = data row i). Only mos_spread and the name differ between rows.
+# Cannon's 100-domain sets ran exactly these commands with --mosDoms 100 (datsimx b960044, easyBragg 4c45fab).
+name	run	mos_spread	en_steps	mos_doms	xtal_size	numimg	extra
+mos005_d1000	1	0.05	322	1000	0.031	180	--dist 169.8
+mos010_d1000	1	0.1	322	1000	0.031	180	--dist 169.8
+mos025_d1000	1	0.25	322	1000	0.031	180	--dist 169.8
+mos050_d1000	1	0.5	322	1000	0.031	180	--dist 169.8

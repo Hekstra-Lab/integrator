@@ -1,0 +1,1 @@
+../truth_table.py
