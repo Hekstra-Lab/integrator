@@ -49,6 +49,8 @@ source ./env.sh
 run_dir="$OUT/${RUN_NAME:-hewl1118_requeue_${SLURM_JOB_ID}}"
 mkdir -p "$run_dir"
 
+source "$INTEGRATOR_ROOT/scripts/env_check.sh"
+require_env "${MAMBA_SH%/etc/profile.d/mamba.sh}" "$ENV_TRAIN"
 source "$MAMBA_SH"
 micromamba activate "$ENV_TRAIN"
 

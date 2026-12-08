@@ -28,7 +28,14 @@
 #   --process-cfg F   downstream DIALS/phenix config (default from env.sh)
 #   --merged          the model merges internally: score its merged.mtz
 #                     through phenix (I and F) with no DIALS step
+#   --cpu-scoring     split the pipeline stage: predict on the GPU
+#                     (PREDICT_ONLY=1, PREDICT_WALLTIME, default 02:00:00), then
+#                     DIALS/phenix/peaks as a CPU job on $CPU_PARTITION
+#                     (SKIP_PREDICT=1, SCORE_WALLTIME, default 08:00:00), so
+#                     the GPU is not held through CPU work. Not with --merged.
 #   --no-preflight    skip the pre-submission validation
+#
+# RB_EXPORT=1 in the environment is passed to the pipeline stage (03_pipeline.sh).
 #   --dry-run         print, submit nothing
 
 set -euo pipefail
@@ -43,6 +50,7 @@ SCORE_EPOCHS="${SCORE_EPOCHS:-every:5}"
 DRY=0
 MERGED="${MERGED:-0}"
 PREFLIGHT=1
+CPU_SCORING=0
 RUN_NAME="${RUN_NAME:-mono_hewl9b7c_$(date +%Y%m%d)}"
 
 while [[ $# -gt 0 ]]; do
@@ -56,6 +64,7 @@ while [[ $# -gt 0 ]]; do
         --config)        CONFIG="$2"; shift 2;;
         --process-cfg)   PROCESS_CFG="$2"; shift 2;;
         --merged)        MERGED=1; shift;;
+        --cpu-scoring)   CPU_SCORING=1; shift;;
         --no-preflight)  PREFLIGHT=0; shift;;
         --dry-run)       DRY=1; shift;;
         -h|--help)       sed -n '2,30p' "$0"; exit 0;;
@@ -125,9 +134,21 @@ if [[ "$from_i" -le 0 && "$to_i" -ge 0 ]]; then
 fi
 
 if [[ "$from_i" -le 1 && "$to_i" -ge 1 ]]; then
-    jobs[pipeline]=$(submit pipeline "$dep" "${GPU_ARGS[@]}" \
-        -J pipeline -o "pipeline_%j.out" -e "pipeline_%j.err" \
-        --wrap "cd $KIT_DIR && RUN_DIR=$run_dir PROCESS_CFG=$PROCESS_CFG SCORE_EPOCHS=$SCORE_EPOCHS MERGED=$MERGED ./03_pipeline.sh")
+    pipe_env="RUN_DIR=$run_dir PROCESS_CFG=$PROCESS_CFG SCORE_EPOCHS=$SCORE_EPOCHS MERGED=$MERGED RB_EXPORT=${RB_EXPORT:-0}"
+    if [[ "$CPU_SCORING" == "1" ]]; then
+        [[ "$MERGED" == "1" ]] && { echo "ERROR: --cpu-scoring is for the DIALS chain, not --merged" >&2; exit 1; }
+        jobs[predict]=$(submit predict "$dep" "${GPU_ARGS[@]}" -t "${PREDICT_WALLTIME:-02:00:00}" \
+            -J predict -o "predict_%j.out" -e "predict_%j.err" \
+            --wrap "cd $KIT_DIR && $pipe_env PREDICT_ONLY=1 ./03_pipeline.sh")
+        jobs[pipeline]=$(submit pipeline "${jobs[predict]}" \
+            -p "${CPU_PARTITION:-shared}" -t "${SCORE_WALLTIME:-08:00:00}" -c 4 --mem=32G \
+            -J pipeline -o "pipeline_%j.out" -e "pipeline_%j.err" \
+            --wrap "cd $KIT_DIR && $pipe_env SKIP_PREDICT=1 ./03_pipeline.sh")
+    else
+        jobs[pipeline]=$(submit pipeline "$dep" "${GPU_ARGS[@]}" \
+            -J pipeline -o "pipeline_%j.out" -e "pipeline_%j.err" \
+            --wrap "cd $KIT_DIR && $pipe_env ./03_pipeline.sh")
+    fi
     dep="${jobs[pipeline]}"
 fi
 

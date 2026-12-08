@@ -35,6 +35,8 @@ source ./env.sh
 run_dir="$OUT/${RUN_NAME:-mono_hewl9b7c_${SLURM_JOB_ID}}"
 mkdir -p "$run_dir"
 
+source "$INTEGRATOR_ROOT/scripts/env_check.sh"
+require_env "${MAMBA_SH%/etc/profile.d/mamba.sh}" "$ENV_TRAIN"
 source "$MAMBA_SH"
 micromamba activate "$ENV_TRAIN"
 

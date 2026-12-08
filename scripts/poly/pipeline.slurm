@@ -78,6 +78,8 @@ export MAMBA_SH
 # interpreter". The same fix as `train.slurm`.
 ENV_DRIVER="${ENV_DRIVER:-integrator-cuda-dev}"
 MAMBA_ROOT="${MAMBA_ROOT:-/n/lab_storage/hekstra_lab/people/aldama/micromamba}"
+source "$INTEGRATOR_ROOT/scripts/env_check.sh"
+require_env "$MAMBA_ROOT" "$ENV_DRIVER"
 source "$MAMBA_SH"
 micromamba activate "$ENV_DRIVER"
 PY_BIN="$MAMBA_ROOT/envs/$ENV_DRIVER/bin/python"

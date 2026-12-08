@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-373 scripts.
+374 scripts.
 
 ## Start here
 
@@ -388,6 +388,7 @@ per job, and it lives in the repo".
 | `diagnose_scaling_run.py` | Diagnose a scaling model training run. |
 | `diagnose_training_nan.py` | Diagnose NaN during training - runs actual optimizer steps. |
 | `dirichlet_prior_bug_plots.py` | Visualise the Dirichlet prior-scaling bug and its effect on the ELBO. |
+| `env_check.sh` | require_env: end a SLURM job whose Python environment does not start, so a GPU allocation is not held idle. |
 | `eps_analysis.py` | Epsilon analysis for Gamma reparameterizations. |
 | `explore_harmonics.py` | Explore harmonic structure in a Laue dataset. |
 | `extract_crystal_frame_sh.py` | Extract per-reflection crystal-frame spherical-harmonic absorption features. |

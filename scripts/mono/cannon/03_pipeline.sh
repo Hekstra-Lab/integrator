@@ -56,6 +56,10 @@
 # land in rb/epoch_*/dials. merging_stats.csv is not emitted for them.
 #
 #   RB_EXPORT=1 SCORE_EPOCHS=49 PROCESS_CFG=... ./03_pipeline.sh /scratch/.../run
+#
+# PREDICT_ONLY=1 (MERGED=0) stops after predict. DIALS and phenix use no GPU,
+# so run_all.sh --cpu-scoring runs this on the GPU and the scoring as a second,
+# CPU-only job with SKIP_PREDICT=1, rather than holding the GPU through both.
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./env.sh
@@ -66,7 +70,10 @@ MERGED="${MERGED:-0}"
 SKIP_PREDICT="${SKIP_PREDICT:-0}"
 ICE_RANGE="${ICE_RANGE:-}"
 RB_EXPORT="${RB_EXPORT:-0}"
+PREDICT_ONLY="${PREDICT_ONLY:-0}"
 
+source "$INTEGRATOR_ROOT/scripts/env_check.sh"
+require_env "${MAMBA_SH%/etc/profile.d/mamba.sh}" "$ENV_TRAIN"
 source "$MAMBA_SH"
 micromamba activate "$ENV_TRAIN"
 
@@ -135,6 +142,11 @@ else
             integrator.predict -v --run-dir "$RUN_DIR" --ckpt "$ckpt" --write-refl
         fi
     done
+fi
+
+if [[ "$PREDICT_ONLY" == "1" ]]; then
+    echo "===== done (PREDICT_ONLY=1): predictions written, scoring left to a CPU job ====="
+    exit 0
 fi
 
 if [[ "$RB_EXPORT" == "1" ]]; then

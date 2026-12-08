@@ -56,6 +56,8 @@ SRC="${SRC:-}"
 run_dir="$OUT/$RUN_NAME"
 mkdir -p "$run_dir"
 
+source "$INTEGRATOR_ROOT/scripts/env_check.sh"
+require_env "$MAMBA_ROOT" "$ENV_TRAIN"
 source "$MAMBA_SH"
 micromamba activate "$ENV_TRAIN"
 
