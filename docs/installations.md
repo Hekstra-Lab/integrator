@@ -27,6 +27,11 @@ PyPI's newest release is still 0.5.1 (0.6.dev0 is a 2025-02 pre-release), so "la
 - mos010 simulation: `laue_dials` (v0.5.1-based), `laue_dials_main` and `laue_dials_pc` (both upstream main d57f96e via `LAUE_DIALS_SRC`; the `lauepc_mos010` log, job 62803623, records the module path and commit).
 - mos025 simulation: `laue_dials_pc`, the `empty-image-guard` clone (jobs 64013297, 64013298); upstream main crashed in `laue.predict` (64010395).
 
+## datsimx stack
+
+Env `simtbx` (python 3.9, cctbx-base 2024.12, dxtbx 3.22.0), easyBragg 4c45fab at `/n/holylabs/hekstra_lab/Users/laldama/easyBragg` built with CUDA 12.9.1, datsimx b960044 at `/n/holylabs/hekstra_lab/Users/laldama/datsimx`, nanoBragg-noise 1.9 from PyPI (`braggaddnoise`).
+`scripts/sim_truth/install_datsimx.sh` reproduces it on any Linux or macOS machine with a conda frontend, `--gpu`, `--cpu` or `--auto`, and writes `install_manifest.txt` and `datsimx_env.sh` beside the sources.
+
 ## Environments (`/n/lab_storage/hekstra_lab/people/aldama/micromamba/envs/`)
 
 | env | key versions | used for |
