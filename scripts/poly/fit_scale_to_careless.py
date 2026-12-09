@@ -56,7 +56,10 @@ scale about it, rho_i = log Scale_i - log scale_fit_i, centred on each Friedel p
     observation the distance to the nearest other spot on the same image and the number of spots within 10 and
     20 px, both counted over ALL rows of the reference file (matched or not); per bin of the nearest-spot distance
     (10 equal-count bins) the mean and rms of rho and the rms of u and u_c on bright observations, and the
-    cross-validated fraction of rho explained by those bins and by the 20 px count;
+    cross-validated fraction of rho explained by those bins and by the 20 px count; and, to locate the spots
+    with the largest rho, per decile of detector radius (from the beam centre in the run's config), of
+    wavelength and of spots per image, the rms of rho, the fraction of the decile in the most isolated tenth,
+    and rms u - rms u_c on bright observations (the scatter careless's scale removes);
   - CC and slope of rho against the observation's intensity residual about the fitted scale,
     u_i = log(J_i / (scale_fit_i Ihat_{h,-i})), Ihat_{h,-i} the leave-one-out weighted mean of J / scale_fit over
     the other observations of its asu_id, on observations with y / sqrt(v_stat) > 5. This CC is positive both
@@ -312,6 +315,21 @@ def decompose(args) -> None:
             rows.append((f"nn bin {k}: rms rho", float(np.sqrt(np.mean(rho[mk] ** 2)))))
             for tag in ("u", "u_c"):
                 rows.append((f"nn bin {k}: rms {tag} (bright)", float(np.sqrt(np.mean(us[tag][bb == k] ** 2)))))
+        bc = cfg["integrator"]["args"].get("scale_beam_center") or [float(np.median(x)), float(np.median(y_px))]
+        radius = np.hypot(x - bc[0], y_px - bc[1])
+        per_img = np.bincount(img_all)[img]
+        isolated = bins == 9
+        for axis, v in (("radius", radius), ("wavelength", lam), ("spots per image", per_img.astype(np.float64))):
+            ab = q(v, 10)
+            for k in range(10):
+                mk = ab == k
+                if not mk.any():
+                    continue
+                mb_ = ab[bright] == k
+                gain = (np.sqrt(np.mean(us["u"][mb_] ** 2)) - np.sqrt(np.mean(us["u_c"][mb_] ** 2))) if mb_.any() else np.nan
+                rows.append((f"{axis} decile {k} ({v[mk].min():.3g}-{v[mk].max():.3g}): rms rho", float(np.sqrt(np.mean(rho[mk] ** 2)))))
+                rows.append((f"{axis} decile {k}: fraction most isolated", float(isolated[mk].mean())))
+                rows.append((f"{axis} decile {k}: rms u - rms u_c (bright)", float(gain)))
         for name, g in (("nearest-spot distance 10 bins", bins), ("spots within 20 px", np.minimum(c20, 10).astype(np.int64))):
             mu = np.bincount(g[half], rho[half], minlength=g.max() + 1) / np.maximum(
                 np.bincount(g[half], minlength=g.max() + 1), 1)
