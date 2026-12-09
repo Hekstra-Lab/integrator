@@ -112,7 +112,11 @@ submit() {  # submit <name> <dependency-or-empty> <sbatch args...>
         return
     fi
     local id
-    id=$(sbatch --parsable "${depflag[@]}" "$@")
+    # `|| return 1`: errexit does not reach inside $(...), so without it a
+    # rejected sbatch returned an empty id and the next stage was submitted
+    # with no dependency at all; the caller's assignment now fails and stops
+    # the script.
+    id=$(sbatch --parsable "${depflag[@]}" "$@") || { echo "ERROR: sbatch rejected the $name job" >&2; return 1; }
     echo "  $name -> job $id${dep:+ (after $dep)}" >&2
     echo "$id"
 }
