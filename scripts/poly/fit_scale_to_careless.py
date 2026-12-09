@@ -47,8 +47,14 @@ scale about it, rho_i = log Scale_i - log scale_fit_i, centred on each Friedel p
     the number of groups beside it;
   - CC and slope of rho against the observation's intensity residual about the fitted scale,
     u_i = log(J_i / (scale_fit_i Ihat_{h,-i})), Ihat_{h,-i} the leave-one-out weighted mean of J / scale_fit over
-    the other observations of its asu_id, on observations with y / sqrt(v_stat) > 5. A careless scale that
-    corrects per-observation intensity errors makes rho follow u; a smooth scale error does not.
+    the other observations of its asu_id, on observations with y / sqrt(v_stat) > 5. This CC is positive both
+    when careless's scale is closer to the true scale than the fit is and when it absorbs per-observation
+    intensity noise, since u contains the fit's scale error either way;
+  - so also CC and slope of rho against u_c, the same residual about careless's own scale,
+    u_c,i = log(J_i / (Scale_i Ihat^c_{h,-i})). If log Scale_i = log s_i (careless right), u_c is the
+    observation's noise alone and CC(rho, u_c) = 0; if log Scale_i = log s_i + a n_i (careless absorbs a
+    fraction a of the noise n_i), u_c = (1 - a) n_i and the CC is positive. If careless's scale carries error of
+    its own that the data do not, that error enters rho and u_c with opposite signs and the CC is negative.
 
 For the FIRST fitted variant, --write-scale writes its scale on every matched observation (refl_ids, scale_fit),
 which `anomalous_eda.py obs --extra-scale` merges our J with, and --save-state writes its state as a checkpoint
@@ -205,22 +211,27 @@ def decompose(args) -> None:
     J = m["J"].to_numpy().astype(np.float64)
     v_stat = m["v_stat"].to_numpy().astype(np.float64)
     s_rb = m["scale"].to_numpy().astype(np.float64)
-    yf = J / sfit
-    var_f = v_stat * (s_rb / sfit) ** 2
-    w = 1.0 / (var_f + (0.1 * np.maximum(yf, 0.0)) ** 2)
-    sw = np.bincount(asu, w)
-    swy = np.bincount(asu, w * yf)
-    loo_w = sw[asu] - w
-    ok = loo_w > 0
-    ihat = np.where(ok, (swy[asu] - w * yf) / np.where(ok, loo_w, 1.0), np.nan)
-    bright = ok & (m["y"].to_numpy() / np.sqrt(v_stat) > 5) & (ihat > 0) & (J > 0)
-    u = np.log(J[bright] / (sfit[bright] * ihat[bright]))
-    u = u - u.mean()
+    def loo_resid(sc):
+        yf = J / sc
+        var_f = v_stat * (s_rb / sc) ** 2
+        w = 1.0 / (var_f + (0.1 * np.maximum(yf, 0.0)) ** 2)
+        loo_w = np.bincount(asu, w)[asu] - w
+        ok = loo_w > 0
+        ihat = np.where(ok, (np.bincount(asu, w * yf)[asu] - w * yf) / np.where(ok, loo_w, 1.0), np.nan)
+        return ok & (ihat > 0), ihat
+
+    ok_f, ihat_f = loo_resid(sfit)
+    S = m["Scale"].to_numpy().astype(np.float64)
+    ok_c, ihat_c = loo_resid(S)
+    bright = ok_f & ok_c & (m["y"].to_numpy() / np.sqrt(v_stat) > 5) & (J > 0)
     rb = rho[bright] - rho[bright].mean()
-    rows += [("bright observations (y / sqrt(v_stat) > 5)", float(bright.sum())),
-             ("CC(rho, u)", float(np.corrcoef(rb, u)[0, 1])),
-             ("slope of rho on u", float(np.sum(rb * u) / np.sum(u**2))),
-             ("rms u", float(np.sqrt(np.mean(u**2))))]
+    rows.append(("bright observations (y / sqrt(v_stat) > 5)", float(bright.sum())))
+    for tag, sc, ihat in (("u", sfit, ihat_f), ("u_c", S, ihat_c)):
+        u = np.log(J[bright] / (sc[bright] * ihat[bright]))
+        u = u - u.mean()
+        rows += [(f"CC(rho, {tag})", float(np.corrcoef(rb, u)[0, 1])),
+                 (f"slope of rho on {tag}", float(np.sum(rb * u) / np.sum(u**2))),
+                 (f"rms {tag}", float(np.sqrt(np.mean(u**2))))]
     for k, v in rows:
         print(f"{k:60s} {v: .4f}")
     pl.DataFrame({"quantity": [r[0] for r in rows], "value": [r[1] for r in rows]}).write_csv(args.out)
