@@ -40,7 +40,7 @@ Usage (cluster, integrator-cuda-dev):
         --mtz ours=<run>/merged_0.mtz careless=<config4>/_0.mtz --out anom_eda.csv
     python scripts/poly/anomalous_eda.py obs --pdb reference_data/9b7c.pdb --obs <epoch>/merged_rb.obs.csv \
         --reference <data_dir>/metadata_merge.pt --predictions <config4>/_predictions_0.mtz --out-prefix eda_ \
-        [--write-mtz <dir> --min-scale-frac 0.01]
+        [--write-mtz <dir> --min-scale-frac 0.01] [--write-matched matched.csv [--matched-only]]
 
 then score each MTZ with OUT_BASE=<dir>/j_ours (or <dir>/iobs) STEPS=phenix,peaks sbatch scripts/poly/pipeline.slurm.
 """
@@ -237,6 +237,11 @@ def obs(args) -> None:
     off, j = best
     print(f"careless predictions: {len(p)} rows; {j.height} matched one-to-one to the rb table (image map {off})")
     j = j.filter((pl.col("scale") > 0) & (pl.col("Scale") > 0))
+    if args.write_matched is not None:
+        j.select("refl_ids", "asu_id", "img", "scale", "Scale").sort("refl_ids").write_csv(args.write_matched)
+        print(f"wrote {args.write_matched}: {j.height} matched observations")
+        if args.matched_only:
+            return
 
     # ---- scale disagreement
     e = np.log(j["scale"].to_numpy()) - np.log(j["Scale"].to_numpy())
@@ -409,6 +414,10 @@ def main() -> None:
                    help="rb-table column careless's Iobs must equal for a row to match: intensity_sum_value "
                         "(laue-dials input, default) or J (careless run on the rb export's J)")
     o.add_argument("--out-prefix", default="anom_eda_")
+    o.add_argument("--write-matched", type=Path, default=None,
+                   help="csv of the matched observations: refl_ids, asu_id, img, our scale, careless's Scale "
+                        "(the input of scripts/poly/fit_scale_to_careless.py)")
+    o.add_argument("--matched-only", action="store_true", help="stop after --write-matched")
     o.add_argument("--write-mtz", type=Path, default=None,
                    help="write <dir>/{j_ours,iobs}[_careless_scale]_0.mtz: J or Iobs with either scale, rb-merged")
     o.add_argument("--min-scale-frac", type=float, default=None,

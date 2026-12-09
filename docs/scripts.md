@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-382 scripts.
+383 scripts.
 
 ## Start here
 
@@ -50,6 +50,7 @@ per job, and it lives in the repo".
 | `poly/estimate_wilson_init.py` | Estimate the Wilson prior's scale and B-factor from the raw counts. |
 | `poly/fit_fixed_prior.py` | Fit a FIXED intensity prior once, before training, from per-reflection estimates that do not use a prior (two-stage empirical Bayes). |
 | `poly/fit_profile_prior.py` | Fit the profile prior of `streak_kmix_v2_profile` once, from reflections whose own pixels determine their shape (two-stage empirical Bayes). |
+| `poly/fit_scale_to_careless.py` | Fit the Laue MLP scale to careless's per-observation Scale by least squares, to test whether it can represent it. |
 | `poly/laue_dials_rerun.sbatch` | Rerun laue.predict and laue.integrate with another laue-dials, from the refined |
 | `poly/laue_process.sh` * | Tutorial-faithful laue-dials processing for one Laue sweep. |
 | `poly/pipeline.slurm` * | Post-training only: predict -> careless -> phenix.refine -> rs.find_peaks. |
