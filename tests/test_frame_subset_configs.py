@@ -1,4 +1,4 @@
-"""The 720-frame hewl_9b7c config builds through the factory and differs from its source in data_dir alone."""
+"""The 720-frame hewl_9b7c configs build through the factory and differ from their sources in data_dir alone."""
 
 from __future__ import annotations
 
@@ -8,8 +8,9 @@ import pytest
 
 from integrator.utils.factory_utils import construct_integrator
 
-ROOT = pathlib.Path(__file__).resolve().parents[1] / "configs" / "mono"
-PAIRS = [("hewl9b7c_mono_expmean_lp.yaml", "hewl9b7c_mono_expmean_lp_f720.yaml")]
+ROOT = pathlib.Path(__file__).resolve().parents[1] / "configs"
+PAIRS = [("mono/hewl9b7c_mono_expmean_lp.yaml", "mono/hewl9b7c_mono_expmean_lp_f720.yaml"),
+         ("gate_arch/hewl9b7c_svae_bg.yaml", "mono/hewl9b7c_svae_bg_f720.yaml")]
 
 
 @pytest.mark.parametrize("src,sub", PAIRS, ids=[p[1] for p in PAIRS])

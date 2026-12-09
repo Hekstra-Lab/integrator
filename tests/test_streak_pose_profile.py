@@ -362,18 +362,29 @@ def test_3d_parametric_widths_grow_with_radius_and_nothing_is_dead():
 
 
 ARM_CFGS = ["hewl9b7c_streak_pose_3d_stable_f720", "hewl9b7c_streak_pose_3d_stable_bg_f720",
-            "hewl9b7c_streak_pose_3d_strong_f720", "hewl9b7c_streak_pose_3d_parametric_f720"]
+            "hewl9b7c_streak_pose_3d_strong_f720", "hewl9b7c_streak_pose_3d_parametric_f720",
+            "hewl9b7c_mono_expmean_lp_sp3d_f720"]
 
 
 @pytest.mark.parametrize("stem", ARM_CFGS)
 def test_3d_arm_configs_build_and_train(stem):
     yaml = pytest.importorskip("yaml")
     path = ROOT / "configs" / "mono" / f"{stem}.yaml"
-    model = construct_integrator(yaml.safe_load(path.read_text())).train()
+    cfg = yaml.safe_load(path.read_text())
+    # a config without the box geometry gets it from dataset.yaml at train time; 9b7c's values
+    for k, v in dict(data_dim="3d", d=3, h=21, w=21).items():
+        cfg["integrator"]["args"].setdefault(k, v)
+    model = construct_integrator(cfg).train()
     model._build_optimizer()
     qp = model.surrogates["qp"]
     counts = _counts3(300.0)
-    out = model(counts, counts.clone().unsqueeze(-1), torch.ones(B, P3, 1), _metadata3())
+    if cfg["integrator"]["name"].startswith("hierarchical"):
+        # the data module's (B, P) mask and standardised counts, which this integrator multiplies directly
+        meta = _metadata3()
+        meta.setdefault("group_label", torch.zeros(B))
+        out = model(counts, counts.clone(), torch.ones(B, P3), meta)
+    else:
+        out = model(counts, counts.clone().unsqueeze(-1), torch.ones(B, P3, 1), _metadata3())
     out["forward_out"]["rates"].sum().backward()
     dead = [n for n, p in qp.named_parameters() if p.grad is None or float(p.grad.abs().sum()) == 0]
     assert not dead, dead

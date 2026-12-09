@@ -1,0 +1,149 @@
+# hewl9b7c_mono_expmean_lp_f720 (integrator hierarchical) with arm B's profile model in place of
+# learned_basis_profile: qp is streak_pose_profile_3d_stable with arm B's args, the profile encoder takes
+# arm B's output_activation: none, and decoder_weight_decay is dropped because this profile has no decoder
+# (the optimizer refuses the key without one). Everything else is the baseline's. One cell of the 2x2 listed
+# in hewl9b7c_svae_bg_f720.yaml. On the first 720 frames (scaling_dataset_f720); score with
+# --process-cfg scaling_dataset_f720/processing_config.yaml.
+# HEWL rotation (hewl_9b7c), 5-encoder hierarchical integrator.
+#
+# Variant of hewl9b7c_mono.yaml built to Luis's spec (Aug 2026):
+#   - q(I): mean_fano with an exp (log-space) mean  -> the mean_fano+exp-mean
+#     setting our notes tie to preserving anomalous peaks.
+#   - no weight decay or smoothness penalty on the learned profile basis.
+#   - lp_correction: true. The forward rate never applies lp, so this is a
+#     single (not double) application: the model fits raw shoebox counts, and
+#     DIALS' convention is corrected = raw x lp (lp in [0.004, 0.9], median
+#     0.58 on this data), so the Wilson prior mean on the raw intensity is
+#     G*exp(-2 B s^2) / lp -- exactly what `tau *= lp` produces.
+#   - init_G / init_B use the current loss API (the pasted init_log_G/init_log_B
+#     are the old names; init_log_G: 0 would start G ~= 0.69, ~3.7 orders below
+#     the measured 3782 and straight into the softplus dead-gradient collapse).
+mode: monochromatic
+
+integrator:
+  name: hierarchical            # 5 encoders: profile, k_i, r_i, k_bg, r_bg
+  args:
+    encoder_out: 32             # micro width (the 33-sigma run used 64)
+    mc_samples: 100
+    predict_keys: default
+
+encoders:                       # positionally matched to the integrator's slots
+- name: profile_encoder
+  args:
+    data_dim: 3d
+    encoder_out: 32
+    conv1_out_channels: 16
+    conv2_out_channels: 32
+    dropout: 0.0
+    output_activation: none     # as in arm B's profile encoder
+- &intensity_encoder
+  name: intensity_encoder
+  args:
+    data_dim: 3d
+    encoder_out: 32
+    conv1_out_channels: 16
+    conv2_out_channels: 32
+    conv3_out_channels: 64
+- *intensity_encoder            # r_i
+- *intensity_encoder            # k_bg
+- *intensity_encoder            # r_bg
+
+optimizer:
+  lr: 0.001
+  weight_decay: 0.0             # no global decay
+  lr_schedule: null
+  warmup_epochs: 5
+  lr_min: 1.0e-5
+
+surrogates:
+  qi:                           # intensity posterior q(I)
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      positive_constraint: exp  # log-space mean (the "log_transform")
+      k_min: 0.01
+      eps: 1.0e-6
+  qbg:                          # background posterior q(bg)
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      positive_constraint: softplus
+      k_min: 0.01
+      eps: 1.0e-6
+  qp:                           # arm B's profile: hewl9b7c_streak_pose_3d_stable_bg_f720
+    name: streak_pose_profile_3d_stable
+    args:
+      input_dim: 32
+      output_dim: 1323
+      beam_center:
+      - 2039.525348886683
+      - 2194.7467011214735
+      profile_shape:
+      - 3
+      - 21
+      - 21
+      n_components: 3
+      init_grid_scale: 1.0
+      pose_sd_u: 1.0
+      pose_sd_v: 1.0
+      pose_sd_psi_deg: 3.0
+      pose_sd_w: 0.25
+      frame_width_init: 0.3
+      zeta_min: 0.05
+      pose_scale_max: 1.0
+      pose_scale_init: 0.9
+
+loss:
+  name: monochromatic_wilson
+  args:
+    # G, B measured from raw counts with scripts/poly/estimate_wilson_init.py
+    # (Wilson-plot fit over 20k shoeboxes): G = 3782 counts, B = 7.5 A^2.
+    init_G: 3781.8
+    init_B: 7.5
+    b_min: 0.0
+    lp_correction: true         # single application; see header note
+    intensity_kl_weight: 1.0
+    background_kl_weight: 1.0
+    profile_kl_weight: 1.0
+    bg_rate: 1.0
+    bg_concentration: 1.0
+    n_bins: 1                   # bg_prior_1.npy is present in the data dir
+
+data_loader:
+  name: rotation_data
+  args:
+    data_dir: &data_dir /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/scaling_dataset_f720
+    batch_size: 2048            # 33-sigma run used 512; 2048 needs a full GPU (OOMs on a MIG slice)
+    validation_split: 0.2
+    num_workers: 8
+    include_test: true
+    subset_size: null
+    resolution_cutoff: null
+    min_valid_pixels: 10
+    transform: anscombe         # unchanged: "log_transform" was the exp mean, not the data transform
+    shoebox_file_names:
+      data_dir: *data_dir
+      counts: counts.npy
+      masks: masks.npy
+      reference: metadata.npy
+
+trainer:
+  max_epochs: 50
+  accelerator: gpu
+  devices: 1
+  logger: true
+  precision: '32'
+  check_val_every_n_epoch: 5
+  log_every_n_steps: 1
+  deterministic: false
+  enable_checkpointing: true
+  gradient_clip_val: 1.0
+  gradient_clip_algorithm: norm
+
+checkpoint:
+  save_top_k: -1
+  monitor: val elbo
+  mode: min
+
+output:
+  refl_file: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/scaling_dataset/reflections_.refl
