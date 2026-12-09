@@ -52,6 +52,11 @@ scale about it, rho_i = log Scale_i - log scale_fit_i, centred on each Friedel p
     32-nearest-neighbour regression of rho on standardized (image, x, y, wavelength, d), cross-validated by pair,
     with each input dropped in turn. Group means are shrunk towards 0 by the empirical-Bayes factor
     n_g / (n_g + var_within / var_between), so sparse groupings are not penalised for their noise;
+  - with --crowding, how rho and the intensity residuals depend on how crowded the spot is: for every matched
+    observation the distance to the nearest other spot on the same image and the number of spots within 10 and
+    20 px, both counted over ALL rows of the reference file (matched or not); per bin of the nearest-spot distance
+    (10 equal-count bins) the mean and rms of rho and the rms of u and u_c on bright observations, and the
+    cross-validated fraction of rho explained by those bins and by the 20 px count;
   - CC and slope of rho against the observation's intensity residual about the fitted scale,
     u_i = log(J_i / (scale_fit_i Ihat_{h,-i})), Ihat_{h,-i} the leave-one-out weighted mean of J / scale_fit over
     the other observations of its asu_id, on observations with y / sqrt(v_stat) > 5. This CC is positive both
@@ -265,12 +270,54 @@ def decompose(args) -> None:
     bright = ok_f & ok_c & (m["y"].to_numpy() / np.sqrt(v_stat) > 5) & (J > 0)
     rb = rho[bright] - rho[bright].mean()
     rows.append(("bright observations (y / sqrt(v_stat) > 5)", float(bright.sum())))
+    us = {}
     for tag, sc, ihat in (("u", sfit, ihat_f), ("u_c", S, ihat_c)):
         u = np.log(J[bright] / (sc[bright] * ihat[bright]))
         u = u - u.mean()
+        us[tag] = u
         rows += [(f"CC(rho, {tag})", float(np.corrcoef(rb, u)[0, 1])),
                  (f"slope of rho on {tag}", float(np.sum(rb * u) / np.sum(u**2))),
                  (f"rms {tag}", float(np.sqrt(np.mean(u**2))))]
+    if args.crowding:
+        from scipy.spatial import cKDTree
+
+        img_all = ref["image_num"].numpy().astype(np.int64)
+        xy_all = np.stack([ref["xyzcal.px.0"].numpy(), ref["xyzcal.px.1"].numpy()], 1).astype(np.float64)
+        nn = np.full(len(rho), np.nan)
+        c10, c20 = np.zeros(len(rho)), np.zeros(len(rho))
+        order = np.argsort(img_all, kind="stable")
+        bounds = np.searchsorted(img_all[order], np.unique(img_all))
+        bounds = np.append(bounds, len(order))
+        pos = {int(i): k for k, i in enumerate(np.unique(img_all))}
+        mine = np.argsort(img, kind="stable")
+        mb = np.searchsorted(img[mine], np.unique(img))
+        mb = np.append(mb, len(mine))
+        for k, im in enumerate(np.unique(img)):
+            a = order[bounds[pos[int(im)]]:bounds[pos[int(im)] + 1]]
+            o = mine[mb[k]:mb[k + 1]]
+            tree = cKDTree(xy_all[a])
+            pts = np.stack([x[o], y_px[o]], 1)
+            dist, _ = tree.query(pts, k=2)
+            nn[o] = dist[:, 1]  # dist[:, 0] is the spot itself
+            c10[o] = np.array([len(v) - 1 for v in tree.query_ball_point(pts, 10.0)])
+            c20[o] = np.array([len(v) - 1 for v in tree.query_ball_point(pts, 20.0)])
+        rows.append(("median nearest-spot distance (px)", float(np.median(nn))))
+        rows.append(("fraction with another spot within 10 px", float(np.mean(c10 > 0))))
+        rows.append(("fraction with another spot within 20 px", float(np.mean(c20 > 0))))
+        bins = q(nn, 10)
+        bb = bins[bright]
+        for k in range(10):
+            mk = bins == k
+            rows.append((f"nn bin {k} ({nn[mk].min():.1f}-{nn[mk].max():.1f} px): mean rho", float(rho[mk].mean())))
+            rows.append((f"nn bin {k}: rms rho", float(np.sqrt(np.mean(rho[mk] ** 2)))))
+            for tag in ("u", "u_c"):
+                rows.append((f"nn bin {k}: rms {tag} (bright)", float(np.sqrt(np.mean(us[tag][bb == k] ** 2)))))
+        for name, g in (("nearest-spot distance 10 bins", bins), ("spots within 20 px", np.minimum(c20, 10).astype(np.int64))):
+            mu = np.bincount(g[half], rho[half], minlength=g.max() + 1) / np.maximum(
+                np.bincount(g[half], minlength=g.max() + 1), 1)
+            te = ~half
+            rows.append((f"cv fraction of rho explained by {name}",
+                         float(1 - np.sum((rho[te] - mu[g[te]]) ** 2) / np.sum(rho[te] ** 2))))
     for k, v in rows:
         print(f"{k:60s} {v: .4f}")
     pl.DataFrame({"quantity": [r[0] for r in rows], "value": [r[1] for r in rows]}).write_csv(args.out)
@@ -300,6 +347,8 @@ def main() -> None:
                     help="override the run's scale_laue_pe_frequencies for the fitted variants")
     ap.add_argument("--score-scale", nargs="+", default=[], metavar="LABEL=CSV",
                     help="also score these per-observation scales (refl_ids, scale_fit) without fitting")
+    ap.add_argument("--crowding", action="store_true",
+                    help="with --decompose, rho and the intensity residuals against spot crowding on the image")
     ap.add_argument("--fine", action="store_true", help="with --decompose, the finer groupings and the kNN test")
     ap.add_argument("--decompose", type=Path, default=None,
                     help="decompose careless's scale about this fitted scale (refl_ids, scale_fit); no fitting")
