@@ -193,6 +193,46 @@ def eb_group_fit(xv, rho, g, tr, ng):
     return raw * n / (n + var_w / var_b)
 
 
+def b_matrix(cell) -> np.ndarray:
+    """Reciprocal basis B (columns a*, b*, c*, 1/A) in a Cartesian frame, so q_c = B h."""
+    a, b, c = cell[:3]
+    al, be, ga = np.radians(cell[3:6])
+    v = np.sqrt(1 - np.cos(al) ** 2 - np.cos(be) ** 2 - np.cos(ga) ** 2 + 2 * np.cos(al) * np.cos(be) * np.cos(ga))
+    orth = np.array([[a, b * np.cos(ga), c * np.cos(be)],
+                     [0, b * np.sin(ga), c * (np.cos(al) - np.cos(be) * np.cos(ga)) / np.sin(ga)],
+                     [0, 0, c * v / np.sin(ga)]])
+    return np.linalg.inv(orth).T
+
+
+def per_image_rotation(qc: np.ndarray, ql: np.ndarray, g: np.ndarray, ng: int) -> np.ndarray:
+    """Kabsch per group: the rotation R_g minimising sum |R_g qc_i - ql_i|^2 over the group's rows."""
+    M = np.stack([np.stack([np.bincount(g, ql[:, i] * qc[:, j], minlength=ng) for j in range(3)], -1)
+                  for i in range(3)], -2)
+    W, _, Vt = np.linalg.svd(M)
+    D = np.ones((ng, 3))
+    D[:, 2] = np.sign(np.linalg.det(W @ Vt))
+    return W @ (D[:, :, None] * Vt)
+
+
+def sphere_monomials(r: np.ndarray, degrees) -> np.ndarray:
+    """Monomials x^a y^b z^c with a + b + c in `degrees`, on unit vectors r: degrees 1..4 span l = 1..4 (plus l = 0, 2 from x^2 + y^2 + z^2 = 1)."""
+    cols = [r[:, 0] ** a * r[:, 1] ** b * r[:, 2] ** (n - a - b)
+            for n in degrees for a in range(n + 1) for b in range(n - a + 1)]
+    return np.stack(cols, 1)
+
+
+def ridge_per_group(X, t, g, tr, ng, kappa):
+    """Per-group ridge t ~ X beta_g on the rows tr, penalty kappa * mean diag(X'X) per group."""
+    k = X.shape[1]
+    XtX = np.zeros((ng, k, k))
+    for i in range(k):
+        for j in range(i, k):
+            XtX[:, i, j] = XtX[:, j, i] = np.bincount(g[tr], X[tr, i] * X[tr, j], minlength=ng)
+    Xty = np.stack([np.bincount(g[tr], X[tr, i] * t[tr], minlength=ng) for i in range(k)], 1)
+    lam = kappa * np.maximum(np.trace(XtX, axis1=1, axis2=2) / k, 1e-12)
+    return np.linalg.solve(XtX + lam[:, None, None] * np.eye(k), Xty[..., None])[..., 0]
+
+
 def decompose(args) -> None:
     cfg = yaml.safe_load(open(args.run / "config_log.yaml"))
     m = pl.read_csv(args.matched)
@@ -324,6 +364,72 @@ def decompose(args) -> None:
                              float(1 - np.sum((rho[te] - gp[te] * dl[g[te]]) ** 2) / den)))
                 if gname == "image":
                     rows.append((f"{sub_name}: rms fitted wavelength shift per image (A)", float(np.sqrt(np.mean(dl**2)))))
+    if args.absorption:
+        dd = Path(cfg["data_loader"]["args"]["data_dir"])
+        cell = np.array(yaml.safe_load(open(dd / "crystal.yaml"))["cell"], dtype=np.float64)
+        hkl = np.stack([ref[k].numpy()[idx] for k in ("H", "K", "L")], 1).astype(np.float64)
+        s1 = np.stack([ref[f"s1.{k}"].numpy()[idx] for k in range(3)], 1).astype(np.float64)
+        u1 = s1 / np.linalg.norm(s1, axis=1, keepdims=True)
+        best = None
+        for sgn in (-1.0, 1.0):
+            u0 = np.array([0.0, 0.0, sgn])
+            ql = (u1 - u0) / lam[:, None]
+            err = float(np.median(np.abs(np.linalg.norm(ql, axis=1) * d - 1)))
+            if best is None or err < best[0]:
+                best = (err, u0, ql)
+        err, u0, ql = best
+        rows.append(("beam direction z sign", float(u0[2])))
+        rows.append(("median | |s1 - s0| d - 1 |", err))
+        qc = hkl @ b_matrix(cell).T
+        _, gi = np.unique(img, return_inverse=True)
+        R = per_image_rotation(qc, ql, gi, gi.max() + 1)
+        fit = np.einsum("nij,nj->ni", R[gi], qc)
+        rel = np.linalg.norm(fit - ql, axis=1) / np.linalg.norm(ql, axis=1)
+        rows.append(("per-image orientation from Kabsch: median |U B h - q| / |q|", float(np.median(rel))))
+        rows.append(("  95th percentile", float(np.quantile(rel, 0.95))))
+        Rt = np.transpose(R, (0, 2, 1))[gi]
+        s0c = np.einsum("nij,j->ni", Rt, u0)
+        s1c = np.einsum("nij,nj->ni", Rt, u1)
+        lam3 = (lam / np.median(lam)) ** 3
+        dec = q(lam, 10)
+        bases = {
+            "crystal-frame l<=4 (both legs)": sphere_monomials(s0c, (1, 2, 3, 4)) + sphere_monomials(s1c, (1, 2, 3, 4)),
+            "crystal-frame even l<=4 (both legs)": sphere_monomials(s0c, (2, 4)) + sphere_monomials(s1c, (2, 4)),
+            "lab-frame detector direction l<=4 (control)": sphere_monomials(u1, (1, 2, 3, 4)),
+        }
+        targets = {"rho": (rho, np.ones(len(rho), bool)),
+                   "u (bright, about the fitted scale)": (np.zeros(len(rho)), bright)}
+        targets["u (bright, about the fitted scale)"][0][bright] = us["u"]
+        for tname, (t, sub) in targets.items():
+            tr, te = half & sub, ~half & sub
+            for bname, B0 in bases.items():
+                for pname, w in (("lambda^0", np.ones_like(lam)), ("lambda^3", lam3)):
+                    X = np.column_stack([np.ones(len(t)), B0 * w[:, None]])
+                    beta, *_ = np.linalg.lstsq(X[tr], t[tr], rcond=1e-8)
+                    pr = X @ beta
+                    rows.append((f"{tname}: cv fraction explained, shared {bname} x {pname}",
+                                 float(1 - np.sum((t[te] - pr[te]) ** 2) / np.sum((t[te] - t[tr].mean()) ** 2))))
+                    if pname == "lambda^3" and bname.startswith("crystal-frame l"):
+                        for k in (0, 5, 9):
+                            mk = te & (dec == k)
+                            rows.append((f"  {tname}: wavelength decile {k}",
+                                         float(1 - np.sum((t[mk] - pr[mk]) ** 2) / np.sum((t[mk] - t[tr].mean()) ** 2))))
+            ux = (x - np.median(x)) / 1500.0
+            uy = (y_px - np.median(y_px)) / 1500.0
+            P = np.column_stack([np.ones_like(ux), ux, uy, ux * ux, ux * uy, uy * uy])
+            inner = tr & (rng.random(len(t)) < 0.5)
+            for pname, w in (("lambda^0", np.ones_like(lam)), ("lambda^3", lam3)):
+                X = P * w[:, None]
+                scores = {}
+                for kappa in (0.01, 0.1, 1.0, 10.0):
+                    bk = ridge_per_group(X, t, gi, inner, gi.max() + 1, kappa)
+                    mk = tr & ~inner
+                    scores[kappa] = np.sum((t[mk] - np.einsum("nk,nk->n", X[mk], bk[gi[mk]])) ** 2)
+                kappa = min(scores, key=scores.get)
+                bk = ridge_per_group(X, t, gi, tr, gi.max() + 1, kappa)
+                pr = np.einsum("nk,nk->n", X, bk[gi])
+                rows.append((f"{tname}: cv fraction explained, per-image detector quadratic x {pname} (ridge {kappa:g})",
+                             float(1 - np.sum((t[te] - pr[te]) ** 2) / np.sum(t[te] ** 2))))
     if args.crowding:
         from scipy.spatial import cKDTree
 
@@ -410,6 +516,9 @@ def main() -> None:
                     help="also score these per-observation scales (refl_ids, scale_fit) without fitting")
     ap.add_argument("--long-lambda", action="store_true",
                     help="with --decompose, test rho as a per-image wavelength error through the spectrum's slope")
+    ap.add_argument("--absorption", action="store_true",
+                    help="with --decompose, rho and u against an absorption-shaped basis: crystal-frame beam directions "
+                         "(per-image orientation by Kabsch on q = s1 - s0 against B h) times lambda^0 or lambda^3")
     ap.add_argument("--crowding", action="store_true",
                     help="with --decompose, rho and the intensity residuals against spot crowding on the image")
     ap.add_argument("--fine", action="store_true", help="with --decompose, the finer groupings and the kNN test")

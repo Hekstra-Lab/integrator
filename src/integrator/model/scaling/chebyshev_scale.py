@@ -1554,3 +1554,77 @@ class LaueMLPScaleStochasticMedian(LaueMLPScaleStochastic):
     ) -> Tensor:
         super().forward(wavelength, x, y, d, image_num, absorption_sh)
         return torch.exp(self.last_mu)
+
+
+class LaueCarelessMLPScale(LaueMLPScale):
+    """`LaueMLPScale` with careless's scale network in place of ours.
+
+    careless config4 (`--mlp-layers=10 --mlp-width=32`, `MetadataScaler` in
+    `careless/models/scaling/nn.py`) builds 10 dense layers of width 32 with
+    LeakyReLU(0.01) and identity-initialised kernels, then a dense layer to
+    (loc, raw sd); the scale is `Normal(loc, exp(raw) + eps)` on the LINEAR
+    scale, multiplied by a free per-image factor (`use_image_scales`, default
+    True, `HybridImageScaler`). Ours is SiLU layers of `scale_mlp_hidden`
+    with default init, read as log s.
+
+    This class keeps our inputs (`_features`: careless's z-scored and
+    min-max-encoded metadata when `scale_laue_input_*` is set) and our per-image
+    log offset, which is careless's per-image factor in log form, and replaces
+    the network with careless's. The width and depth are fixed at 32 and 10;
+    `hidden_dim` and `n_layers` are ignored. The scale is deterministic: the
+    loc, without careless's sd head.
+
+    `link` selects how loc becomes s:
+
+    - "linear": s = softplus_beta(loc) * a_image, beta = 10, i.e. careless's
+      linear scale kept positive for the Poisson rate (softplus_10 differs
+      from loc by less than 0.5% above loc = 0.5). The head starts at loc = 1.
+    - "exp": s = exp(loc) * a_image. The head starts at loc = 0.
+
+    The head weights start at zero, or N(0, head_init_std^2) when that is set,
+    as in the parent; the hidden kernels are the identity, as in careless.
+    """
+
+    careless_width = 32
+    careless_layers = 10
+    careless_leakiness = 0.01
+    link = "linear"
+    softplus_beta = 10.0
+
+    def __init__(self, *args, head_init_std: float = 0.0, **kwargs):
+        super().__init__(*args, head_init_std=head_init_std, **kwargs)
+        in_dim = self.net[0].in_features
+        layers: list[nn.Module] = []
+        width_in = in_dim
+        for _ in range(self.careless_layers):
+            lin = nn.Linear(width_in, self.careless_width)
+            nn.init.eye_(lin.weight)
+            nn.init.zeros_(lin.bias)
+            layers += [lin, nn.LeakyReLU(self.careless_leakiness)]
+            width_in = self.careless_width
+        head = nn.Linear(width_in, 1)
+        if head_init_std > 0.0:
+            nn.init.normal_(head.weight, std=head_init_std)
+        else:
+            nn.init.zeros_(head.weight)
+        nn.init.constant_(head.bias, 1.0 if self.link == "linear" else 0.0)
+        layers.append(head)
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, wavelength, x, y, d, image_num=None, absorption_sh=None) -> Tensor:
+        features = self._features(wavelength, x, y, d, image_num, absorption_sh)
+        loc = self.net(features).squeeze(-1)
+        if self.link == "linear":
+            log_core = torch.log(F.softplus(loc, beta=self.softplus_beta) + 1e-12)
+        elif self.link == "exp":
+            log_core = loc
+        else:
+            raise ValueError(f"unknown link {self.link!r}")
+        log_s = self._finish_log_scale(log_core, wavelength, image_num)
+        return torch.exp(log_s.clamp(-15.0, 15.0))
+
+
+class LaueCarelessMLPScaleLog(LaueCarelessMLPScale):
+    """`LaueCarelessMLPScale` read as log s: s = exp(loc) * a_image."""
+
+    link = "exp"

@@ -97,6 +97,10 @@ from integrator.model.scaling import (
 from integrator.model.scaling import (
     SVAEIntegrator as ScalingSVAEIntegrator,
 )
+from integrator.model.scaling.svae_merging_careless_scale import (
+    SVAEMergingCarelessScaleIntegrator,
+    SVAEMergingCarelessScaleLogIntegrator,
+)
 from integrator.model.scaling.svae_merging_scale_prior import (
     SVAEMergingScalePriorIntegrator,
 )
@@ -157,6 +161,9 @@ REGISTRY = {
         # entropy of q(log s) in the loss
         "svae_merging_stochastic_scale": SVAEMergingStochasticScaleIntegrator,
         "svae_merging_scale_prior": SVAEMergingScalePriorIntegrator,
+        # svae_merging with careless's 10 x 32 scale network, linear or log output
+        "svae_merging_careless_scale": SVAEMergingCarelessScaleIntegrator,
+        "svae_merging_careless_scale_log": SVAEMergingCarelessScaleLogIntegrator,
         # svae_merging with the anomalous difference as an empirical-Bayes
         # latent (amortized-merging 5aab1f0e)
         "svae_difference_merging": SVAEDifferenceMergingIntegrator,

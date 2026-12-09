@@ -286,3 +286,54 @@ def test_crlsinit_config_warm_starts_the_scale_only(tmp_path):
     assert other and all(torch.equal(model.state_dict()[k], fresh.state_dict()[k]) for k in other)
     counts, shoebox, mask, md = _batch()
     assert torch.isfinite(model.train()._step((counts, shoebox, mask, md), "train")["loss"])
+
+
+@pytest.mark.parametrize("suffix,cls_name,link", [("", "SVAEMergingCarelessScaleIntegrator", "linear"),
+                                                  ("_log", "SVAEMergingCarelessScaleLogIntegrator", "exp")])
+def test_careless_net_configs_build_train_and_reach_every_scale_layer(suffix, cls_name, link):
+    """`_enc_std_crlsnet{,_log}`: careless's 10 x 32 LeakyReLU scale network, identity kernels."""
+    import yaml
+
+    cfg = yaml.safe_load((CONFIGS / f"hewl1118_svae_merging_mlp_streak_pose_enc_std_crlsnet{suffix}.yaml").read_text())
+    base = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc_std.yaml").read_text())
+    assert {**cfg, "integrator": {**cfg["integrator"], "name": "svae_merging"}} == base
+    model = construct_integrator(cfg).train()
+    assert type(model).__name__ == cls_name
+    sf = model.scale_fn
+    assert sf.link == link
+    lins = [m for m in sf.net if isinstance(m, torch.nn.Linear)]
+    acts = [m for m in sf.net if isinstance(m, torch.nn.LeakyReLU)]
+    assert len(lins) == 11 and len(acts) == 10 and all(a.negative_slope == 0.01 for a in acts)
+    assert all(m.out_features == 32 for m in lins[:-1]) and lins[-1].out_features == 1
+    assert torch.equal(lins[1].weight, torch.eye(32)) and torch.equal(lins[0].weight, torch.eye(32, lins[0].in_features))
+    counts, shoebox, mask, md = _batch()
+    torch.manual_seed(0)
+    out = model._step((counts, shoebox, mask, md), "train")
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    dead = [n for n, p in sf.named_parameters() if p.requires_grad and (p.grad is None or float(p.grad.abs().sum()) == 0)]
+    assert not dead, dead
+
+
+def test_careless_net_links():
+    """linear: s = softplus_10(loc) * exp(image offset); exp: s = exp(loc) * exp(image offset)."""
+    from integrator.model.scaling.chebyshev_scale import (
+        LaueCarelessMLPScale,
+        LaueCarelessMLPScaleLog,
+    )
+
+    kw = dict(lambda_min=0.97, lambda_max=1.25, beam_center=list(BEAM), r_max=1515.0, d_min=1.81, n_images=10,
+              pe_frequencies=4)
+    n = 7
+    lam, x, y = torch.rand(n) * 0.28 + 0.97, torch.rand(n) * 3000 + 500, torch.rand(n) * 3000 + 500
+    d, img = torch.rand(n) * 10 + 1.9, torch.randint(0, 10, (n,))
+    for cls, at_init in ((LaueCarelessMLPScale, torch.nn.functional.softplus(torch.tensor(1.0), beta=10.0)),
+                         (LaueCarelessMLPScaleLog, torch.tensor(1.0))):
+        sf = cls(**kw)
+        assert torch.allclose(sf(lam, x, y, d, img), at_init.expand(n), rtol=1e-6)
+        with torch.no_grad():
+            sf.image_log_scale.weight.normal_()
+            sf.net[-1].weight.normal_(std=0.3)
+        loc = sf.net(sf._features(lam, x, y, d, img, None)).squeeze(-1)
+        core = torch.nn.functional.softplus(loc, beta=10.0) if sf.link == "linear" else loc.exp()
+        assert torch.allclose(sf(lam, x, y, d, img), core * sf.image_log_scale(img).squeeze(-1).exp(), rtol=1e-5)
