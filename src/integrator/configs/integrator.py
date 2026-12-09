@@ -643,6 +643,9 @@ class IntegratorCfg:
     # careless config4's plain expected likelihood, under which sd is pushed towards zero.
     scale_sd_init: float = 0.05
     scale_entropy_weight: float = 1.0
+    # `svae_merging_scale_prior` only: tau, the sd of the prior N(mu_i, tau^2) on each log s_i; the KL to
+    # it replaces the flat-prior entropy term and holds sd near tau where the likelihood is flat.
+    scale_prior_sd: float = 0.1
     # `svae_merging` only. On, the Wilson rate is evaluated at EACH
     # observation's own wavelength and resolution and the resulting rates are
     # averaged over the reflection, instead of evaluating the rate once at the

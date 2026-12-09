@@ -158,7 +158,10 @@ def test_stochastic_scale_config_builds_trains_and_adds_the_scale_entropy():
 
 
 def test_stochastic_scale_mean_is_the_lognormal_mean_and_mu_is_the_parent_scale():
-    from integrator.model.scaling.chebyshev_scale import LaueMLPScale, LaueMLPScaleStochastic
+    from integrator.model.scaling.chebyshev_scale import (
+        LaueMLPScale,
+        LaueMLPScaleStochastic,
+    )
 
     kw = dict(hidden_dim=16, n_layers=2, lambda_min=0.97, lambda_max=1.25, beam_center=list(BEAM), r_max=1515.0,
               d_min=1.81, n_images=1000, head_init_std=0.05, pe_frequencies=4)
@@ -188,3 +191,71 @@ def test_stochastic_scale_mean_is_the_lognormal_mean_and_mu_is_the_parent_scale(
     assert torch.allclose(draws.log().std(0), sd, rtol=0.01)
     with pytest.raises(ValueError):
         LaueMLPScaleStochastic(**kw, sd_init=0.0)
+
+
+def test_scale_prior_config_builds_trains_and_adds_the_width_kl():
+    """`_enc_std_scaleprior`: svae_merging_scale_prior, the `_enc_std` config but for integrator.name."""
+    import yaml
+
+    from integrator.model.scaling.chebyshev_scale import (
+        LaueMLPScaleStochasticMedian,
+    )
+
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc_std_scaleprior.yaml").read_text())
+    model = construct_integrator(cfg).train()
+    assert type(model).__name__ == "SVAEMergingScalePriorIntegrator"
+    assert isinstance(model.scale_fn, LaueMLPScaleStochasticMedian)
+    assert model.scale_entropy_weight == 0.0 and model.scale_kl_weight == 1.0 and model.scale_prior_sd == 0.1
+    counts, shoebox, mask, md = _batch()
+    torch.manual_seed(0)
+    out = model._step((counts, shoebox, mask, md), "train")
+    loss = out["loss"]
+    assert torch.isfinite(loss)
+    log_sd = model.scale_fn.last_log_sd
+    tau = 0.1
+    kl = (math.log(tau) - log_sd + 0.5 * (log_sd.exp() / tau) ** 2 - 0.5).mean()
+    sd0 = 0.05  # constant width head at init
+    assert math.isclose(float(kl), math.log(tau / sd0) + sd0**2 / (2 * tau**2) - 0.5, rel_tol=1e-5)
+    loss.backward()
+    for name, mod in (("qp", model.surrogates["qp"]), ("profile encoder", model.encoders["profile"]),
+                      ("scale", model.scale_fn)):
+        dead = [n for n, p in mod.named_parameters() if p.requires_grad and (p.grad is None or float(p.grad.abs().sum()) == 0)]
+        assert not dead, (name, dead)
+    # the added term is exactly scale_kl_weight * KL: same draws, weight 1 against 0
+    model.zero_grad()
+    model.scale_kl_weight = 0.0
+    torch.manual_seed(0)
+    loss0 = model._step((counts, shoebox, mask, md), "train")["loss"]
+    assert torch.allclose(loss - loss0, kl, rtol=0, atol=1e-3)  # loss ~1.7e3 in float32
+
+
+def test_median_scale_is_exp_mu_and_the_width_kl_is_minimised_at_tau():
+    from integrator.model.scaling.chebyshev_scale import (
+        LaueMLPScaleStochastic,
+        LaueMLPScaleStochasticMedian,
+    )
+
+    kw = dict(hidden_dim=16, n_layers=2, lambda_min=0.97, lambda_max=1.25, beam_center=list(BEAM), r_max=1515.0,
+              d_min=1.81, n_images=1000, head_init_std=0.05, pe_frequencies=4, sd_init=0.3)
+    torch.manual_seed(0)
+    sto = LaueMLPScaleStochastic(**kw)
+    med = LaueMLPScaleStochasticMedian(**kw)
+    with torch.no_grad():
+        sto.sd_head.weight.normal_(std=0.5)
+    med.load_state_dict(sto.state_dict())
+    g = torch.Generator().manual_seed(2)
+    n = 32
+    lam = 0.97 + 0.28 * torch.rand(n, generator=g)
+    x, y = 500 + 3000 * torch.rand(n, generator=g), 480 + 3000 * torch.rand(n, generator=g)
+    d = 1.81 + 5 * torch.rand(n, generator=g)
+    img = torch.randint(0, 1000, (n,), generator=g).float()
+    mean = sto(lam, x, y, d, img)
+    s = med(lam, x, y, d, img)
+    assert torch.equal(med.last_mu, sto.last_mu) and torch.equal(med.last_log_sd, sto.last_log_sd)
+    assert torch.allclose(s, torch.exp(sto.last_mu), rtol=1e-6)
+    assert (mean > s).all()  # E[s] = exp(mu + sd^2/2) exceeds the median for every sd > 0
+    # KL(N(m, sd^2) || N(m, tau^2)) in log sd has its minimum, 0, at sd = tau
+    tau = 0.1
+    log_sd = torch.linspace(-5, 1, 6001)
+    kl = math.log(tau) - log_sd + 0.5 * (log_sd.exp() / tau) ** 2 - 0.5
+    assert abs(float(log_sd[kl.argmin()]) - math.log(tau)) < 2e-3 and float(kl.min()) < 1e-5

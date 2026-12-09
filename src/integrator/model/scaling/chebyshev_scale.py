@@ -1530,3 +1530,27 @@ class LauePhysicalScale(nn.Module):
         terms = self.log_terms(wavelength, d, x, y, s1, image)
         total = sum(terms.values()).clamp(-15.0, 15.0)
         return torch.exp(total)
+
+
+class LaueMLPScaleStochasticMedian(LaueMLPScaleStochastic):
+    """`LaueMLPScaleStochastic` whose point scale is the median exp(mu), not the mean.
+
+    The mean E[s] = exp(mu + sd^2 / 2) grows without bound in sd, so an
+    observation whose width runs up gets a large point scale in the merge and
+    the export (up to 40x exp(mu) in `svae_merging_stochastic_scale` run 3 on
+    hewl_1118, where sd sat at its clamp for 10% of observations). The median
+    does not depend on sd. `rsample` and the stored mu and log sd are the
+    parent's.
+    """
+
+    def forward(
+        self,
+        wavelength: Tensor,
+        x: Tensor,
+        y: Tensor,
+        d: Tensor,
+        image_num: Tensor | None = None,
+        absorption_sh: Tensor | None = None,
+    ) -> Tensor:
+        super().forward(wavelength, x, y, d, image_num, absorption_sh)
+        return torch.exp(self.last_mu)

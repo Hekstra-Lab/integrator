@@ -1,0 +1,92 @@
+# hewl1118_svae_merging_mlp_streak_pose_enc_std_scaleprior: hewl1118_svae_merging_mlp_streak_pose_enc_std.yaml with
+# integrator.name svae_merging_scale_prior and nothing else. As _enc_std_stoch (log s_i ~ N(mu_i, sd_i^2), a draw of
+# s per Monte Carlo sample in the pixel rate), but the flat-prior entropy term is replaced by the KL to N(mu_i, tau^2),
+# tau = scale_prior_sd 0.1 (default), and the merge and export use the median exp(mu_i) in place of E[s].
+# Motivation: _enc_std_stoch run 3 (poly_66889031) had sd at its clamp e for 10% of observations, E[s]/exp(mu) up
+# to 40, and a 13-site mean peak of 4.23 against 7.06 for _enc (R-free F 0.1744).
+mode: polychromatic
+integrator:
+  name: svae_merging_scale_prior
+  args:
+    encoder_out: 32
+    mc_samples: 50
+    data_dim: 2d
+    d: 1
+    h: 25
+    w: 25
+    dmin: 1.81
+    n_hkl: 22949
+    responsibility_gate_init: -2.0
+    wilson_alpha: 1.0
+    wilson_centric_prior: true
+    merge_kl_weight: 1.0
+    scaling_lr: 0.001
+    scale_laue_spectral: false
+    scale_spectrum_degree: 40
+    scale_laue_mlp: true
+    scale_head_init_std: 0.05
+    scale_lambda_min: 0.97
+    scale_lambda_max: 1.25
+    scale_beam_center: [1990.3078185435238, 1972.797095353857]
+    scale_r_max: 1515.0
+    scale_mlp_hidden: 64
+    scale_mlp_layers: 4
+    scale_n_images: 1000
+    scale_laue_pe_frequencies: 4
+    scale_laue_pe_on_image: true
+    scale_laue_input_mean: [1.111874, 1992.07194, 1973.500116, 2.692115, 500.260407]
+    scale_laue_input_std: [0.062042, 803.042605, 802.782233, 1.000227, 288.952021]
+    scale_laue_input_min: [0.970003, 477.265991, 460.699615, 1.812646, 0.0]
+    scale_laue_input_max: [1.25, 3502.504639, 3485.431152, 56.214405, 999.0]
+    predict_keys: [refl_ids, is_test, qi_mean, qi_var, qbg_mean, qbg_var, d, wavelength, asu_id, H, K, L]
+optimizer: {lr: 0.001, weight_decay: 0.0, lr_schedule: cosine_warmup, warmup_epochs: 5, lr_min: 1.0e-05}
+surrogates:
+  qp:
+    name: streak_pose_profile
+    args:
+      input_dim: 32
+      output_dim: 625
+      beam_center: [1990.3078185435238, 1972.797095353857]
+      lambda_min: 0.97
+      lambda_max: 1.25
+      profile_shape: [1, 25, 25]
+      n_components: 3
+      init_grid_scale: 1.0
+      pose_sd_u: 1.0
+      pose_sd_v: 1.0
+      pose_sd_psi_deg: 3.0
+loss:
+  name: monochromatic_wilson
+  args: {init_G: 1885.1, init_B: 20.3, b_min: 1.0, intensity_kl_weight: 0.0, background_kl_weight: 1.0,
+    profile_kl_weight: 1.0, bg_rate: 1.0, bg_concentration: 1.0, n_bins: 30, lp_correction: false}
+data_loader:
+  name: polychromatic_data
+  args:
+    data_dir: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/pytorch_data
+    batch_size: 2048
+    validation_split: 0.2
+    num_workers: 8
+    include_test: true
+    subset_size: null
+    resolution_cutoff: null
+    min_valid_pixels: 10
+    transform: anscombe
+    group_by_asu_id: true
+    group_by_key: nonanom_id
+    max_obs_per_hkl: null
+    shoebox_file_names: {data_dir: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/pytorch_data,
+      counts: counts.npy, masks: masks.npy, reference: metadata_merge.pt, standardized_counts: null}
+trainer: {max_epochs: 60, accelerator: gpu, devices: 1, logger: true, precision: '32', check_val_every_n_epoch: 5,
+  log_every_n_steps: 10, deterministic: false, enable_checkpointing: true, gradient_clip_val: 1.0, gradient_clip_algorithm: norm}
+checkpoint: {save_top_k: -1, every_n_epochs: 5}
+output:
+  refl_file: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/pytorch_data/reflections_.refl
+encoders:
+- name: profile_encoder
+  args:
+    data_dim: 2d
+    encoder_out: 32
+    input_shape: [25, 25]
+    output_activation: none
+- name: intensity_encoder
+  args: {data_dim: 2d, encoder_out: 32}

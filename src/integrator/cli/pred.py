@@ -495,6 +495,7 @@ def main():
                     "amortized_merging",
                     "svae_merging",
                     "svae_merging_stochastic_scale",
+                    "svae_merging_scale_prior",
                     "svae_difference_merging",
                     "svae_merging_refinement",
                     "svae_pixel_refinement",
