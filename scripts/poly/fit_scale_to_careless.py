@@ -60,6 +60,14 @@ scale about it, rho_i = log Scale_i - log scale_fit_i, centred on each Friedel p
     with the largest rho, per decile of detector radius (from the beam centre in the run's config), of
     wavelength and of spots per image, the rms of rho, the fraction of the decile in the most isolated tenth,
     and rms u - rms u_c on bright observations (the scatter careless's scale removes);
+  - with --long-lambda, whether rho behaves as a per-image wavelength error, which moves the scale by
+    g'(lambda) delta_lambda where g = log G is steep. g is the median of log Scale in 200 wavelength bins,
+    smoothed over 5 bins, and g' its gradient. Two per-group models are fitted on one half of the Friedel pairs and
+    scored (cross-validated fraction of rho explained) on the other: an offset rho_i = c_g, and a wavelength
+    shift rho_i = g'(lambda_i) delta_g, delta_g = sum g' rho / sum g'^2, both shrunk by the empirical-Bayes
+    factor as the groupings above. Groups are the image and image x
+    detector 4 x 4, each on all observations and on the longest-wavelength tenth; the median |g'| per wavelength
+    decile is listed beside them;
   - CC and slope of rho against the observation's intensity residual about the fitted scale,
     u_i = log(J_i / (scale_fit_i Ihat_{h,-i})), Ihat_{h,-i} the leave-one-out weighted mean of J / scale_fit over
     the other observations of its asu_id, on observations with y / sqrt(v_stat) > 5. This CC is positive both
@@ -175,6 +183,16 @@ def score(f, t, g, n_g, m, w=None, fr: "Friedel | None" = None) -> dict:
     return out
 
 
+def eb_group_fit(xv, rho, g, tr, ng):
+    """Least-squares rho ~ xv * beta_g on the rows tr, each beta_g shrunk by n_g / (n_g + var_w / var_b), n_g = sum xv^2."""
+    n = np.bincount(g[tr], xv[tr] ** 2, minlength=ng)
+    raw = np.bincount(g[tr], xv[tr] * rho[tr], minlength=ng) / np.maximum(n, 1e-30)
+    seen = n > 0
+    var_w = np.sum((rho[tr] - xv[tr] * raw[g[tr]]) ** 2) / max(int(tr.sum()) - int(seen.sum()), 1)
+    var_b = max(float(np.var(raw[seen]) - var_w * np.mean(1 / n[seen])), 1e-30)
+    return raw * n / (n + var_w / var_b)
+
+
 def decompose(args) -> None:
     cfg = yaml.safe_load(open(args.run / "config_log.yaml"))
     m = pl.read_csv(args.matched)
@@ -281,6 +299,31 @@ def decompose(args) -> None:
         rows += [(f"CC(rho, {tag})", float(np.corrcoef(rb, u)[0, 1])),
                  (f"slope of rho on {tag}", float(np.sum(rb * u) / np.sum(u**2))),
                  (f"rms {tag}", float(np.sqrt(np.mean(u**2))))]
+    if args.long_lambda:
+        lb = q(lam, 200)
+        logS = np.log(m["Scale"].to_numpy())
+        centers = np.array([np.median(lam[lb == k]) for k in range(200)])
+        gk = np.array([np.median(logS[lb == k]) for k in range(200)])
+        gk = np.convolve(np.pad(gk, 2, mode="edge"), np.ones(5) / 5, mode="valid")
+        gp = np.gradient(gk, centers)[lb]
+        dec = q(lam, 10)
+        for k in range(10):
+            rows.append((f"wavelength decile {k}: median |g'| (per A)", float(np.median(np.abs(gp[dec == k])))))
+        longest = dec == 9
+        for sub_name, sub in (("all", np.ones_like(longest)), ("longest tenth", longest)):
+            for gname, g in (("image", img), ("image x detector 4x4", img * 16 + q(x, 4) * 4 + q(y_px, 4))):
+                _, g = np.unique(g, return_inverse=True)
+                tr, te = half & sub, ~half & sub
+                ng = g.max() + 1
+                c = eb_group_fit(np.ones_like(rho), rho, g, tr, ng)
+                dl = eb_group_fit(gp, rho, g, tr, ng)
+                den = np.sum(rho[te] ** 2)
+                rows.append((f"{sub_name}: cv fraction explained, offset per {gname}",
+                             float(1 - np.sum((rho[te] - c[g[te]]) ** 2) / den)))
+                rows.append((f"{sub_name}: cv fraction explained, wavelength shift per {gname}",
+                             float(1 - np.sum((rho[te] - gp[te] * dl[g[te]]) ** 2) / den)))
+                if gname == "image":
+                    rows.append((f"{sub_name}: rms fitted wavelength shift per image (A)", float(np.sqrt(np.mean(dl**2)))))
     if args.crowding:
         from scipy.spatial import cKDTree
 
@@ -365,6 +408,8 @@ def main() -> None:
                     help="override the run's scale_laue_pe_frequencies for the fitted variants")
     ap.add_argument("--score-scale", nargs="+", default=[], metavar="LABEL=CSV",
                     help="also score these per-observation scales (refl_ids, scale_fit) without fitting")
+    ap.add_argument("--long-lambda", action="store_true",
+                    help="with --decompose, test rho as a per-image wavelength error through the spectrum's slope")
     ap.add_argument("--crowding", action="store_true",
                     help="with --decompose, rho and the intensity residuals against spot crowding on the image")
     ap.add_argument("--fine", action="store_true", help="with --decompose, the finer groupings and the kNN test")
