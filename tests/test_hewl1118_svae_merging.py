@@ -259,3 +259,30 @@ def test_median_scale_is_exp_mu_and_the_width_kl_is_minimised_at_tau():
     log_sd = torch.linspace(-5, 1, 6001)
     kl = math.log(tau) - log_sd + 0.5 * (log_sd.exp() / tau) ** 2 - 0.5
     assert abs(float(log_sd[kl.argmin()]) - math.log(tau)) < 2e-3 and float(kl.min()) < 1e-5
+
+
+def test_crlsinit_config_warm_starts_the_scale_only(tmp_path):
+    """`_enc_crlsinit`: `_enc` plus init_from_checkpoint, a scale_fn.* state as fit_scale_to_careless.py saves it."""
+    import yaml
+
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc_crlsinit.yaml").read_text())
+    base = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc.yaml").read_text())
+    path = cfg["integrator"]["args"].pop("init_from_checkpoint")
+    assert path.endswith("scale_fit_crls_enc.ckpt") and cfg == base  # nothing else differs
+    torch.manual_seed(0)
+    src = construct_integrator(base).scale_fn
+    with torch.no_grad():
+        for p in src.parameters():
+            p.add_(torch.randn_like(p))
+    torch.save({"state_dict": {f"scale_fn.{k}": v for k, v in src.state_dict().items()}}, tmp_path / "s.ckpt")
+    cfg["integrator"]["args"]["init_from_checkpoint"] = str(tmp_path / "s.ckpt")
+    torch.manual_seed(1)
+    model = construct_integrator(cfg)
+    for k, v in src.state_dict().items():
+        assert torch.equal(model.scale_fn.state_dict()[k], v), k
+    torch.manual_seed(1)
+    fresh = construct_integrator(base)
+    other = [k for k in fresh.state_dict() if not k.startswith("scale_fn.")]
+    assert other and all(torch.equal(model.state_dict()[k], fresh.state_dict()[k]) for k in other)
+    counts, shoebox, mask, md = _batch()
+    assert torch.isfinite(model.train()._step((counts, shoebox, mask, md), "train")["loss"])

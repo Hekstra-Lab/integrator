@@ -40,7 +40,8 @@ Usage (cluster, integrator-cuda-dev):
         --mtz ours=<run>/merged_0.mtz careless=<config4>/_0.mtz --out anom_eda.csv
     python scripts/poly/anomalous_eda.py obs --pdb reference_data/9b7c.pdb --obs <epoch>/merged_rb.obs.csv \
         --reference <data_dir>/metadata_merge.pt --predictions <config4>/_predictions_0.mtz --out-prefix eda_ \
-        [--write-mtz <dir> --min-scale-frac 0.01] [--write-matched matched.csv [--matched-only]]
+        [--write-mtz <dir> --min-scale-frac 0.01 [--extra-scale fit=scale_fit.csv]]
+        [--write-matched matched.csv [--matched-only]]
 
 then score each MTZ with OUT_BASE=<dir>/j_ours (or <dir>/iobs) STEPS=phenix,peaks sbatch scripts/poly/pipeline.slurm.
 """
@@ -372,12 +373,23 @@ def write_swap_mtz(j: pl.DataFrame, args) -> None:
     sc = j["Scale"].to_numpy().astype(np.float64)[keep]
     var_J = j["v_stat"].to_numpy()[keep] * s**2
     J, Iobs, var_I = j["J"].to_numpy()[keep], j["Iobs"].to_numpy()[keep], j["SigIobs"].to_numpy()[keep] ** 2
-    for name, y, v_stat in (
+    variants = [
         ("j_ours", j["y"].to_numpy()[keep], j["v_stat"].to_numpy()[keep]),
         ("iobs", Iobs / s, var_I / s**2),
         ("j_ours_careless_scale", J / sc, var_J / sc**2),
         ("iobs_careless_scale", Iobs / sc, var_I / sc**2),
-    ):
+    ]
+    rid = j["refl_ids"].to_numpy()[keep]
+    for spec in args.extra_scale or []:
+        label, path = spec.split("=", 1)
+        ex = pl.read_csv(path).sort("refl_ids")
+        er, es = ex["refl_ids"].to_numpy(), ex["scale_fit"].to_numpy().astype(np.float64)
+        pos = np.clip(np.searchsorted(er, rid), 0, len(er) - 1)
+        if not (er[pos] == rid).all():
+            raise ValueError(f"--extra-scale {label}: {int((er[pos] != rid).sum())} observations have no scale in {path}")
+        sx = es[pos]
+        variants.append((f"j_ours_{label}", J / sx, var_J / sx**2))
+    for name, y, v_stat in variants:
         y, v_stat = y.astype(np.float64), v_stat.astype(np.float64)
         x, wsum = _gls(y, v_stat, g, n_hkl)
         for _ in range(3):  # x and eta depend on each other, as merged_rb.merge's passes
@@ -414,6 +426,9 @@ def main() -> None:
                    help="rb-table column careless's Iobs must equal for a row to match: intensity_sum_value "
                         "(laue-dials input, default) or J (careless run on the rb export's J)")
     o.add_argument("--out-prefix", default="anom_eda_")
+    o.add_argument("--extra-scale", nargs="+", default=None, metavar="LABEL=CSV",
+                   help="with --write-mtz, also <dir>/j_ours_<label>_0.mtz: J merged with the per-observation "
+                        "scale_fit of CSV (refl_ids, scale_fit), e.g. fit_scale_to_careless.py --write-scale")
     o.add_argument("--write-matched", type=Path, default=None,
                    help="csv of the matched observations: refl_ids, asu_id, img, our scale, careless's Scale "
                         "(the input of scripts/poly/fit_scale_to_careless.py)")

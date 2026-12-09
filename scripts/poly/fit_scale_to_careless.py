@@ -20,10 +20,15 @@ for each variant, on training and held-out reflections:
 
 and, with --ckpt, the same two for the run's own trained scale, unfitted (variant `trained`).
 
+For the FIRST fitted variant, --write-scale writes its scale on every matched observation (refl_ids, scale_fit),
+which `anomalous_eda.py obs --extra-scale` merges our J with, and --save-state writes its state as a checkpoint
+whose keys are `scale_fn.*`, which `init_from_checkpoint` loads into a run of the same config before training.
+
 Usage (cluster, integrator-cuda-dev, one GPU):
 
     python scripts/poly/fit_scale_to_careless.py --run <run_dir> --matched matched.csv \\
-        [--ckpt <run_dir>/files/checkpoints/epoch=0059.ckpt] [--variants 64x4 64x5 32x10] --out fit.csv
+        [--ckpt <run_dir>/files/checkpoints/epoch=0059.ckpt] [--variants run 64x5 32x10] --out fit.csv \\
+        [--write-scale scale_fit.csv] [--save-state scale_fit.ckpt]
 """
 
 import argparse
@@ -81,6 +86,10 @@ def main() -> None:
     ap.add_argument("--holdout", type=float, default=0.1)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--write-scale", type=Path, default=None,
+                    help="csv of the first fitted variant's scale on every matched observation: refl_ids, scale_fit")
+    ap.add_argument("--save-state", type=Path, default=None,
+                    help="the first fitted variant's state, keys scale_fn.*, for init_from_checkpoint")
     args = ap.parse_args()
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -112,7 +121,7 @@ def main() -> None:
                          **score(f, t, g, n_g, mask)})
         print(rows[-2:])
 
-    for v in args.variants:
+    for vi, v in enumerate(args.variants):
         hidden, layers = (None, None) if v == "run" else map(int, v.split("x"))
         torch.manual_seed(args.seed)
         sf = build_scale(cfg, hidden, layers).to(dev).train()
@@ -136,6 +145,14 @@ def main() -> None:
         for split, mask in (("train", train), ("test", test)):
             rows.append({"variant": v, "split": split, "n_params": n_params, **score(f, t, g, n_g, mask)})
         print(rows[-2:], flush=True)
+        if vi == 0 and args.write_scale is not None:
+            pl.DataFrame({"refl_ids": m["refl_ids"], "scale_fit": torch.exp(f).cpu().numpy().astype(np.float64)}
+                         ).write_csv(args.write_scale)
+            print(f"wrote {args.write_scale}")
+        if vi == 0 and args.save_state is not None:
+            torch.save({"state_dict": {f"scale_fn.{k}": t_.detach().cpu() for k, t_ in sf.state_dict().items()}},
+                       args.save_state)
+            print(f"wrote {args.save_state}")
 
     out = pl.DataFrame(rows)
     out.write_csv(args.out)
