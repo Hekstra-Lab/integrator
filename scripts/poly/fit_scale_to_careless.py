@@ -45,6 +45,13 @@ scale about it, rho_i = log Scale_i - log scale_fit_i, centred on each Friedel p
     detector 32 x 32; wavelength 200 bins; image x d 4 bins), the cross-validated fraction of rho they explain:
     group means from one half of the Friedel pairs, 1 - sum (rho - mean_g)^2 / sum rho^2 on the other half, with
     the number of groups beside it;
+  - with --fine, the same at finer resolution (detector 128 x 128 and 256 x 256, image x detector 16 x 16,
+    wavelength and d 2000 bins, image x wavelength 32, image x wavelength 4 x detector 4 x 4); the Friedel-separate
+    reflection (asu_id), with the halves split by observation rather than by pair, which is the only grouping that
+    can see a factor differing between I(+h) and I(-h) and constant over each mate's observations; and a
+    32-nearest-neighbour regression of rho on standardized (image, x, y, wavelength, d), cross-validated by pair,
+    with each input dropped in turn. Group means are shrunk towards 0 by the empirical-Bayes factor
+    n_g / (n_g + var_within / var_between), so sparse groupings are not penalised for their noise;
   - CC and slope of rho against the observation's intensity residual about the fitted scale,
     u_i = log(J_i / (scale_fit_i Ihat_{h,-i})), Ihat_{h,-i} the leave-one-out weighted mean of J / scale_fit over
     the other observations of its asu_id, on observations with y / sqrt(v_stat) > 5. This CC is positive both
@@ -197,16 +204,48 @@ def decompose(args) -> None:
         "detector 32x32": q(x, 32) * 32 + q(y_px, 32),
         "wavelength 200": q(lam, 200),
     }
+    obs_half = rng.random(len(rho)) < 0.5
+    if args.fine:
+        groupings.update({
+            "detector 128x128": q(x, 128) * 128 + q(y_px, 128),
+            "detector 256x256": q(x, 256) * 256 + q(y_px, 256),
+            "image x detector 16x16": img * 256 + q(x, 16) * 16 + q(y_px, 16),
+            "wavelength 2000": q(lam, 2000),
+            "d 2000": q(d, 2000),
+            "image x wavelength 32": img * 32 + q(lam, 32),
+            "image x wavelength 4 x detector 4x4": (img * 4 + q(lam, 4)) * 16 + q(x, 4) * 4 + q(y_px, 4),
+            "Friedel-separate reflection (asu_id), split by observation": asu,
+        })
     for name, g in groupings.items():
         _, g = np.unique(g, return_inverse=True)
-        mu = gmean(rho[half], g[half]) if half.any() else None
-        seen = np.bincount(g[half], minlength=g.max() + 1) > 0
-        te = ~half & seen[g]
-        pred = np.zeros_like(rho)
-        pred[te] = np.pad(mu, (0, g.max() + 1 - len(mu)))[g[te]]
-        r2 = 1 - np.sum((rho[te] - pred[te]) ** 2) / np.sum(rho[te] ** 2)
+        tr = obs_half if "split by observation" in name else half
+        n_g = np.bincount(g[tr], minlength=g.max() + 1).astype(np.float64)
+        raw = np.bincount(g[tr], rho[tr], minlength=g.max() + 1) / np.maximum(n_g, 1)
+        seen_g = n_g > 0
+        # pooled unbiased within-group variance: singletons carry no information about it
+        var_w = float(np.sum((rho[tr] - raw[g[tr]]) ** 2) / max(np.sum(n_g[seen_g] - 1), 1))
+        var_b = max(float(np.var(raw[seen_g]) - var_w * np.mean(1 / n_g[seen_g])), 1e-12)
+        mu = raw * n_g / (n_g + var_w / var_b)
+        te = ~tr & seen_g[g]
+        r2 = 1 - np.sum((rho[te] - mu[g[te]]) ** 2) / np.sum(rho[te] ** 2)
         rows.append((f"cv fraction of rho explained by {name}", float(r2)))
         rows.append((f"  groups in {name}", float(g.max() + 1)))
+
+    if args.fine:
+        from scipy.spatial import cKDTree
+
+        feats = {"image": img.astype(np.float64), "x": x, "y": y_px, "wavelength": lam, "d": d}
+        Z = np.stack([(v - v.mean()) / v.std() for v in feats.values()], 1)
+        tr_i = rng.choice(np.flatnonzero(half), size=min(1_000_000, int(half.sum())), replace=False)
+        te_i = rng.choice(np.flatnonzero(~half), size=min(200_000, int((~half).sum())), replace=False)
+        for drop in [None, *feats]:
+            cols = [k for k, name in enumerate(feats) if name != drop]
+            _, nb = cKDTree(Z[tr_i][:, cols]).query(Z[te_i][:, cols], k=32, workers=-1)
+            pr = rho[tr_i][nb].mean(1)
+            r2 = 1 - np.sum((rho[te_i] - pr) ** 2) / np.sum(rho[te_i] ** 2)
+            tag = "all five inputs" if drop is None else f"without {drop}"
+            rows.append((f"cv fraction of rho explained by 32-NN, {tag}", float(r2)))
+            print(rows[-1], flush=True)
 
     J = m["J"].to_numpy().astype(np.float64)
     v_stat = m["v_stat"].to_numpy().astype(np.float64)
@@ -261,6 +300,7 @@ def main() -> None:
                     help="override the run's scale_laue_pe_frequencies for the fitted variants")
     ap.add_argument("--score-scale", nargs="+", default=[], metavar="LABEL=CSV",
                     help="also score these per-observation scales (refl_ids, scale_fit) without fitting")
+    ap.add_argument("--fine", action="store_true", help="with --decompose, the finer groupings and the kNN test")
     ap.add_argument("--decompose", type=Path, default=None,
                     help="decompose careless's scale about this fitted scale (refl_ids, scale_fit); no fitting")
     args = ap.parse_args()
