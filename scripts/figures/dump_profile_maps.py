@@ -63,6 +63,13 @@ N_EXAMPLES = int(os.environ.get("N_EXAMPLES", "6"))
 # The surrogate's own output carries loc = 0, so q is rebuilt from the encoder
 # output the surrogate receives, captured by a forward hook.
 POSE_STATS = os.environ.get("POSE_STATS", "0") == "1"
+# QI=1 also stores, for the first batch, q(I) and q(B) as Gamma (concentration,
+# rate) and the priors the loss holds for I and B, as `batch_qi_conc`,
+# `batch_qi_rate`, `batch_qbg_conc`, `batch_qbg_rate`, `batch_pi_conc`,
+# `batch_pi_rate`, `batch_pb_conc`, `batch_pb_rate`. With the counts, mask and
+# profile already stored, that is everything `exact_posterior_check.py` needs
+# to compute the exact posterior of (I, B) given the profile by quadrature.
+QI = os.environ.get("QI", "0") == "1"
 GRID = 3
 
 
@@ -250,6 +257,8 @@ def accumulate(model, loader, device, n_batches: int, want_ids=None):
                     mask.detach().float().cpu().numpy())
                 if d is not None:
                     examples["batch_d"] = d.detach().float().cpu().numpy()
+                if QI:
+                    examples.update(posterior_params(model, out, metadata, device))
     if hook is not None:
         hook.remove()
     if not kept:
@@ -301,6 +310,46 @@ def accumulate(model, loader, device, n_batches: int, want_ids=None):
         print(f"    {len(want)} named reflections were not in the loader")
 
     return total, cells, (x0, x1, y0, y1), gate_total, examples, p, gate, raw
+
+
+def _gamma_params(q):
+    """`(concentration, rate)` of a Gamma q, or moment-matched from its mean and variance."""
+    conc = getattr(q, "concentration", None)
+    rate = getattr(q, "rate", None)
+    if conc is None or rate is None:
+        mean, var = q.mean, q.variance.clamp_min(1e-12)
+        conc, rate = mean * mean / var, mean / var
+    return conc, rate
+
+
+def posterior_params(model, out, metadata, device) -> dict:
+    """q(I), q(B) and the loss's priors on I and B for one batch, as numpy arrays."""
+    import numpy as np
+    import torch
+
+    def arr(t, n):
+        t = torch.as_tensor(t, device=device).float().reshape(-1)
+        if t.numel() == 1:
+            t = t.expand(n)
+        return t.detach().cpu().numpy().astype(np.float32)
+
+    res = {}
+    qi, qbg = out.get("qi"), out.get("qbg")
+    n = int(metadata["d"].shape[0])
+    if qi is not None:
+        c, r = _gamma_params(qi)
+        res["batch_qi_conc"], res["batch_qi_rate"] = arr(c, n), arr(r, n)
+    if qbg is not None:
+        c, r = _gamma_params(qbg)
+        res["batch_qbg_conc"], res["batch_qbg_rate"] = arr(c, n), arr(r, n)
+    loss = getattr(model, "loss", None)
+    if loss is not None and hasattr(loss, "intensity_prior_params"):
+        c, r = loss.intensity_prior_params(metadata, device)
+        res["batch_pi_conc"], res["batch_pi_rate"] = arr(c, n), arr(r, n)
+    if loss is not None and hasattr(loss, "_background_prior"):
+        c, r = loss._background_prior(metadata.get("group_label"), metadata, device)
+        res["batch_pb_conc"], res["batch_pb_rate"] = arr(c, n), arr(r, n)
+    return res
 
 
 def ensure_group_label(metadata, device):
@@ -500,6 +549,9 @@ def main() -> int:
         # the whole first batch, for arm-against-arm comparison by id
         for key in ("batch_refl_id", "batch_gate", "batch_profile",
                     "batch_counts", "batch_mask", "batch_d",
+                    "batch_qi_conc", "batch_qi_rate", "batch_qbg_conc",
+                    "batch_qbg_rate", "batch_pi_conc", "batch_pi_rate",
+                    "batch_pb_conc", "batch_pb_rate",
                     "named_refl_id", "named_gate", "named_profile",
                     "named_counts", "named_mask", "named_d",
                     "named_x", "named_y", "named_image", "named_h", "named_k", "named_l"):
