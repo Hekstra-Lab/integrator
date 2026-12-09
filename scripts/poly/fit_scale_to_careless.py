@@ -20,6 +20,22 @@ for each variant, on training and held-out reflections:
 
 and, with --ckpt, the same two for the run's own trained scale, unfitted (variant `trained`).
 
+A factor common to BOTH Friedel mates is absorbed harmlessly, but one that differs between I(+h) and I(-h) is
+read by the merge as anomalous signal, and the asu_id loss above leaves it free. `--group nonanom` takes the
+nuisance per Friedel pair instead (nonanom_id), so the Friedel-mate difference of the error is fitted, and the
+hold-out unit becomes the pair. `--weight merge` weights each observation as the rb merge does,
+w_i = 1 / (v_stat_i + (0.1 max(y_i, 0))^2), in the group means and in the loss. Both need the matched table's
+nonanom_id, sign, centric, v_stat and y columns; the defaults (asu, none) are the fit described above.
+
+When those columns are present, every row also carries
+
+    rms_friedel        sqrt(mean_pairs (ebar_+ - ebar_-)^2),   ebar = w-weighted mean of e_i = f_i - t_i per asu_id,
+
+over acentric pairs with both mates in the split, and the same in four equal-count resolution shells
+(rms_friedel_s0 lowest resolution ... s3), i.e. the spurious dI/I a scale puts into a merge relative to careless's.
+The table's own scale (our trained run's, as exported) is scored as variant `rb_scale`, and --score-scale
+label=csv scores any other per-observation scale (refl_ids, scale_fit) without fitting.
+
 For the FIRST fitted variant, --write-scale writes its scale on every matched observation (refl_ids, scale_fit),
 which `anomalous_eda.py obs --extra-scale` merges our J with, and --save-state writes its state as a checkpoint
 whose keys are `scale_fn.*`, which `init_from_checkpoint` loads into a run of the same config before training.
@@ -28,7 +44,8 @@ Usage (cluster, integrator-cuda-dev, one GPU):
 
     python scripts/poly/fit_scale_to_careless.py --run <run_dir> --matched matched.csv \\
         [--ckpt <run_dir>/files/checkpoints/epoch=0059.ckpt] [--variants run 64x5 32x10] --out fit.csv \\
-        [--write-scale scale_fit.csv] [--save-state scale_fit.ckpt]
+        [--write-scale scale_fit.csv] [--save-state scale_fit.ckpt] [--group nonanom] [--weight merge] \\
+        [--pe-frequencies 8] [--score-scale asu_fit=scale_fit.csv]
 """
 
 import argparse
@@ -43,9 +60,11 @@ import yaml
 from integrator.utils.factory_utils import construct_integrator
 
 
-def build_scale(cfg: dict, hidden: int | None, layers: int | None):
+def build_scale(cfg: dict, hidden: int | None, layers: int | None, pe_frequencies: int | None = None):
     cfg = copy.deepcopy(cfg)
     a = cfg["integrator"]["args"]
+    if pe_frequencies is not None:
+        a["scale_laue_pe_frequencies"] = pe_frequencies
     if hidden is not None:
         a["scale_mlp_hidden"] = hidden
     if layers is not None:
@@ -53,11 +72,52 @@ def build_scale(cfg: dict, hidden: int | None, layers: int | None):
     return construct_integrator(cfg).scale_fn
 
 
-def within(v: torch.Tensor, g: torch.Tensor, n_g: int) -> torch.Tensor:
-    """v minus its mean over each group g."""
-    s = torch.zeros(n_g, device=v.device, dtype=v.dtype).index_add_(0, g, v)
-    c = torch.zeros(n_g, device=v.device, dtype=v.dtype).index_add_(0, g, torch.ones_like(v))
-    return v - (s / c)[g]
+def group_mean(v: torch.Tensor, g: torch.Tensor, n_g: int, w: torch.Tensor | None = None) -> torch.Tensor:
+    """Per-group (w-weighted) mean of v, shape (n_g,); nan for an empty group."""
+    w = torch.ones_like(v) if w is None else w
+    s = torch.zeros(n_g, device=v.device, dtype=v.dtype).index_add_(0, g, w * v)
+    c = torch.zeros(n_g, device=v.device, dtype=v.dtype).index_add_(0, g, w)
+    return s / c
+
+
+def within(v: torch.Tensor, g: torch.Tensor, n_g: int, w: torch.Tensor | None = None) -> torch.Tensor:
+    """v minus its (w-weighted) mean over each group g."""
+    return v - group_mean(v, g, n_g, w)[g]
+
+
+class Friedel:
+    """Acentric Friedel pairs of the matched table, for rms_friedel."""
+
+    def __init__(self, m: pl.DataFrame, w: torch.Tensor, dev):
+        acen = ~m["centric"].to_numpy().astype(bool)
+        _, a_np = np.unique(m["asu_id"].to_numpy(), return_inverse=True)
+        self.a = torch.as_tensor(a_np, dtype=torch.long, device=dev)
+        self.n_a = int(self.a.max()) + 1
+        self.w = w
+        self.acen = torch.as_tensor(acen, device=dev)
+        # per asu_id: its pair, its sign, its d
+        first = np.unique(a_np, return_index=True)[1]
+        self.pair = m["nonanom_id"].to_numpy()[first]
+        self.sign = m["sign"].to_numpy()[first]
+        self.d = m["d"].to_numpy()[first]
+        self.a_acen = acen[first]
+
+    def rms(self, e: torch.Tensor, mask: torch.Tensor) -> dict:
+        mk = mask & self.acen
+        ebar = group_mean(e[mk], self.a[mk], self.n_a, self.w[mk]).cpu().numpy()
+        df = pl.DataFrame({"pair": self.pair, "sign": self.sign, "d": self.d, "e": ebar}).filter(
+            pl.Series(self.a_acen) & pl.col("e").is_not_nan())
+        pm = df.group_by("pair", "sign").agg(pl.col("e").first(), pl.col("d").first()).pivot(
+            on="sign", index="pair", values=["e", "d"]).drop_nulls()
+        de = (pm["e_1"] - pm["e_0"]).to_numpy()
+        d = pm["d_0"].to_numpy()
+        out = {"n_pairs": len(de), "rms_friedel": float(np.sqrt(np.mean(de**2)))}
+        edges = np.quantile(d, [0.25, 0.5, 0.75])
+        sh = 3 - np.searchsorted(edges, d)  # s0 = largest d
+        sh = np.clip(sh, 0, 3)
+        for k in range(4):
+            out[f"rms_friedel_s{k}"] = float(np.sqrt(np.mean(de[sh == k] ** 2)))
+        return out
 
 
 def log_scale(sf, cols, chunk: int = 400_000) -> torch.Tensor:
@@ -68,10 +128,16 @@ def log_scale(sf, cols, chunk: int = 400_000) -> torch.Tensor:
     return torch.cat(out)
 
 
-def score(f, t, g, n_g, m) -> dict:
-    r = within(f[m] - t[m], g[m], n_g)
-    tw = within(t[m], g[m], n_g)
-    return {"rms_within": float(r.pow(2).mean().sqrt()), "frac_explained": float(1 - r.pow(2).mean() / tw.pow(2).mean())}
+def score(f, t, g, n_g, m, w=None, fr: "Friedel | None" = None) -> dict:
+    wm = None if w is None else w[m]
+    r = within(f[m] - t[m], g[m], n_g, wm)
+    tw = within(t[m], g[m], n_g, wm)
+    wn = torch.ones_like(r) if wm is None else wm / wm.mean()
+    out = {"rms_within": float((wn * r.pow(2)).mean().sqrt()),
+           "frac_explained": float(1 - (wn * r.pow(2)).mean() / (wn * tw.pow(2)).mean())}
+    if fr is not None:
+        out.update(fr.rms(f - t, m))
+    return out
 
 
 def main() -> None:
@@ -90,6 +156,14 @@ def main() -> None:
                     help="csv of the first fitted variant's scale on every matched observation: refl_ids, scale_fit")
     ap.add_argument("--save-state", type=Path, default=None,
                     help="the first fitted variant's state, keys scale_fn.*, for init_from_checkpoint")
+    ap.add_argument("--group", choices=["asu", "nonanom"], default="asu",
+                    help="nuisance per reflection (asu_id, Friedel-separate) or per Friedel pair (nonanom_id)")
+    ap.add_argument("--weight", choices=["none", "merge"], default="none",
+                    help="merge: w_i = 1 / (v_stat_i + (0.1 max(y_i, 0))^2), as the rb merge weights")
+    ap.add_argument("--pe-frequencies", type=int, default=None,
+                    help="override the run's scale_laue_pe_frequencies for the fitted variants")
+    ap.add_argument("--score-scale", nargs="+", default=[], metavar="LABEL=CSV",
+                    help="also score these per-observation scales (refl_ids, scale_fit) without fitting")
     args = ap.parse_args()
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -99,16 +173,43 @@ def main() -> None:
     idx = torch.as_tensor(m["refl_ids"].to_numpy(), dtype=torch.long)
     cols = [ref[k][idx].float().to(dev) for k in ("wavelength", "xyzcal.px.0", "xyzcal.px.1", "d", "image_num")]
     t = torch.as_tensor(np.log(m["Scale"].to_numpy()), dtype=torch.float32, device=dev)
-    _, g_np = np.unique(m["asu_id"].to_numpy(), return_inverse=True)
+    key = "asu_id" if args.group == "asu" else "nonanom_id"
+    _, g_np = np.unique(m[key].to_numpy(), return_inverse=True)
     g = torch.as_tensor(g_np, dtype=torch.long, device=dev)
     n_g = int(g.max()) + 1
     rng = np.random.default_rng(args.seed)
     held_g = torch.as_tensor(rng.random(n_g) < args.holdout, device=dev)
     test = held_g[g]
     train = ~test
-    print(f"{m.height} observations, {n_g} reflections, {int(test.sum())} observations held out; device {dev}")
+    print(f"{m.height} observations, {n_g} groups ({key}), {int(test.sum())} observations held out; device {dev}")
+    has_friedel = all(c in m.columns for c in ("nonanom_id", "sign", "centric", "v_stat", "y", "d"))
+    if has_friedel:
+        y = m["y"].to_numpy().astype(np.float64)
+        w_merge = torch.as_tensor(1.0 / (m["v_stat"].to_numpy() + (0.1 * np.maximum(y, 0.0)) ** 2),
+                                  dtype=torch.float32, device=dev)
+        fr = Friedel(m, w_merge, dev)
+    elif args.group != "asu" or args.weight != "none":
+        raise ValueError("--group nonanom and --weight merge need the matched table's Friedel and weight columns")
+    else:
+        w_merge, fr = None, None
+    w = w_merge if args.weight == "merge" else None
+    splits = (("train", train), ("test", test), ("all", torch.ones_like(train)))
 
     rows = []
+    fixed = []
+    if "scale" in m.columns:
+        fixed.append(("rb_scale", torch.as_tensor(np.log(m["scale"].to_numpy()), dtype=torch.float32, device=dev)))
+    for spec in args.score_scale:
+        label, path = spec.split("=", 1)
+        ex = pl.read_csv(path)
+        ex = m.select("refl_ids").join(ex, on="refl_ids", how="left")
+        if ex["scale_fit"].null_count():
+            raise ValueError(f"--score-scale {label}: {ex['scale_fit'].null_count()} observations missing")
+        fixed.append((label, torch.as_tensor(np.log(ex["scale_fit"].to_numpy()), dtype=torch.float32, device=dev)))
+    for label, f in fixed:
+        for split, mask in splits:
+            rows.append({"variant": label, "split": split, "n_params": 0, **score(f, t, g, n_g, mask, w, fr)})
+        print(rows[-3:], flush=True)
     if args.ckpt is not None:
         sf = build_scale(cfg, None, None)
         state = torch.load(args.ckpt, map_location="cpu", weights_only=False)["state_dict"]
@@ -116,24 +217,26 @@ def main() -> None:
         sf = sf.to(dev).eval()
         with torch.no_grad():
             f = log_scale(sf, cols)
-        for split, mask in (("train", train), ("test", test)):
+        for split, mask in splits[: 3 if fr is not None else 2]:
             rows.append({"variant": "trained", "split": split, "n_params": sum(p.numel() for p in sf.parameters()),
-                         **score(f, t, g, n_g, mask)})
+                         **score(f, t, g, n_g, mask, w, fr)})
         print(rows[-2:])
 
     for vi, v in enumerate(args.variants):
         hidden, layers = (None, None) if v == "run" else map(int, v.split("x"))
         torch.manual_seed(args.seed)
-        sf = build_scale(cfg, hidden, layers).to(dev).train()
+        sf = build_scale(cfg, hidden, layers, args.pe_frequencies).to(dev).train()
         n_params = sum(p.numel() for p in sf.parameters() if p.requires_grad)
         opt = torch.optim.Adam([p for p in sf.parameters() if p.requires_grad], lr=args.lr)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.steps)
         ct = [c[train] for c in cols]
         tt, gt = t[train], g[train]
+        wt = None if w is None else w[train] / w[train].mean()
         for step in range(args.steps):
             opt.zero_grad()
             f = torch.log(sf(*ct).clamp_min(1e-30))
-            loss = within(f - tt, gt, n_g).pow(2).mean()
+            r2 = within(f - tt, gt, n_g, wt).pow(2)
+            loss = r2.mean() if wt is None else (wt * r2).mean()
             loss.backward()
             opt.step()
             sched.step()
@@ -142,8 +245,8 @@ def main() -> None:
         sf.eval()
         with torch.no_grad():
             f = log_scale(sf, cols)
-        for split, mask in (("train", train), ("test", test)):
-            rows.append({"variant": v, "split": split, "n_params": n_params, **score(f, t, g, n_g, mask)})
+        for split, mask in splits[: 3 if fr is not None else 2]:
+            rows.append({"variant": v, "split": split, "n_params": n_params, **score(f, t, g, n_g, mask, w, fr)})
         print(rows[-2:], flush=True)
         if vi == 0 and args.write_scale is not None:
             pl.DataFrame({"refl_ids": m["refl_ids"], "scale_fit": torch.exp(f).cpu().numpy().astype(np.float64)}
@@ -154,7 +257,7 @@ def main() -> None:
                        args.save_state)
             print(f"wrote {args.save_state}")
 
-    out = pl.DataFrame(rows)
+    out = pl.DataFrame(rows, infer_schema_length=None)
     out.write_csv(args.out)
     with pl.Config(tbl_rows=50, float_precision=4):
         print(out)

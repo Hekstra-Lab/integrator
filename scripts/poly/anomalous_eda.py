@@ -239,7 +239,8 @@ def obs(args) -> None:
     print(f"careless predictions: {len(p)} rows; {j.height} matched one-to-one to the rb table (image map {off})")
     j = j.filter((pl.col("scale") > 0) & (pl.col("Scale") > 0))
     if args.write_matched is not None:
-        j.select("refl_ids", "asu_id", "img", "scale", "Scale").sort("refl_ids").write_csv(args.write_matched)
+        j.select("refl_ids", "asu_id", "nonanom_id", "sign", "centric", "d", "img", "scale", "Scale", "J", "v_stat",
+                 "y").sort("refl_ids").write_csv(args.write_matched)
         print(f"wrote {args.write_matched}: {j.height} matched observations")
         if args.matched_only:
             return
@@ -430,7 +431,8 @@ def main() -> None:
                    help="with --write-mtz, also <dir>/j_ours_<label>_0.mtz: J merged with the per-observation "
                         "scale_fit of CSV (refl_ids, scale_fit), e.g. fit_scale_to_careless.py --write-scale")
     o.add_argument("--write-matched", type=Path, default=None,
-                   help="csv of the matched observations: refl_ids, asu_id, img, our scale, careless's Scale "
+                   help="csv of the matched observations: refl_ids, asu_id, nonanom_id, sign, centric, d, img, our scale, "
+                        "careless's Scale, J, v_stat, y = J / scale "
                         "(the input of scripts/poly/fit_scale_to_careless.py)")
     o.add_argument("--matched-only", action="store_true", help="stop after --write-matched")
     o.add_argument("--write-mtz", type=Path, default=None,
