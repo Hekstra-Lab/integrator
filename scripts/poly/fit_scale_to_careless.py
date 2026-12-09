@@ -36,6 +36,20 @@ over acentric pairs with both mates in the split, and the same in four equal-cou
 The table's own scale (our trained run's, as exported) is scored as variant `rb_scale`, and --score-scale
 label=csv scores any other per-observation scale (refl_ids, scale_fit) without fitting.
 
+`--decompose CSV` fits nothing. It takes a fitted scale (refl_ids, scale_fit) and the residual of careless's
+scale about it, rho_i = log Scale_i - log scale_fit_i, centred on each Friedel pair (nonanom_id), and writes
+(quantity, value) rows to --out:
+
+  - rms rho;
+  - for groupings of the metadata (image; image x detector 4 x 4 and 8 x 8; image x wavelength 4 and 8 bins;
+    detector 32 x 32; wavelength 200 bins; image x d 4 bins), the cross-validated fraction of rho they explain:
+    group means from one half of the Friedel pairs, 1 - sum (rho - mean_g)^2 / sum rho^2 on the other half, with
+    the number of groups beside it;
+  - CC and slope of rho against the observation's intensity residual about the fitted scale,
+    u_i = log(J_i / (scale_fit_i Ihat_{h,-i})), Ihat_{h,-i} the leave-one-out weighted mean of J / scale_fit over
+    the other observations of its asu_id, on observations with y / sqrt(v_stat) > 5. A careless scale that
+    corrects per-observation intensity errors makes rho follow u; a smooth scale error does not.
+
 For the FIRST fitted variant, --write-scale writes its scale on every matched observation (refl_ids, scale_fit),
 which `anomalous_eda.py obs --extra-scale` merges our J with, and --save-state writes its state as a checkpoint
 whose keys are `scale_fn.*`, which `init_from_checkpoint` loads into a run of the same config before training.
@@ -140,6 +154,78 @@ def score(f, t, g, n_g, m, w=None, fr: "Friedel | None" = None) -> dict:
     return out
 
 
+def decompose(args) -> None:
+    cfg = yaml.safe_load(open(args.run / "config_log.yaml"))
+    m = pl.read_csv(args.matched)
+    ex = m.select("refl_ids").join(pl.read_csv(args.decompose), on="refl_ids", how="left")
+    if ex["scale_fit"].null_count():
+        raise ValueError(f"--decompose: {ex['scale_fit'].null_count()} observations have no scale_fit")
+    ref = torch.load(Path(cfg["data_loader"]["args"]["data_dir"]) / "metadata_merge.pt", weights_only=False)
+    idx = m["refl_ids"].to_numpy()
+    lam, x, y_px, d = (ref[k].numpy()[idx] for k in ("wavelength", "xyzcal.px.0", "xyzcal.px.1", "d"))
+    img = m["img"].to_numpy().astype(np.int64)
+    sfit = ex["scale_fit"].to_numpy().astype(np.float64)
+    _, pair = np.unique(m["nonanom_id"].to_numpy(), return_inverse=True)
+    _, asu = np.unique(m["asu_id"].to_numpy(), return_inverse=True)
+
+    def gmean(v, g, w=None):
+        w = np.ones_like(v) if w is None else w
+        return np.bincount(g, w * v) / np.maximum(np.bincount(g, w), 1e-300)
+
+    rho = np.log(m["Scale"].to_numpy()) - np.log(sfit)
+    rho = rho - gmean(rho, pair)[pair]
+    rows = [("n observations", float(len(rho))), ("rms rho", float(np.sqrt(np.mean(rho**2))))]
+
+    def q(v, n):
+        return np.digitize(v, np.quantile(v, np.linspace(0, 1, n + 1)[1:-1]))
+
+    rng = np.random.default_rng(0)
+    half = (rng.random(pair.max() + 1) < 0.5)[pair]
+    groupings = {
+        "image": img,
+        "image x detector 4x4": img * 16 + q(x, 4) * 4 + q(y_px, 4),
+        "image x detector 8x8": img * 64 + q(x, 8) * 8 + q(y_px, 8),
+        "image x wavelength 4": img * 4 + q(lam, 4),
+        "image x wavelength 8": img * 8 + q(lam, 8),
+        "image x d 4": img * 4 + q(d, 4),
+        "detector 32x32": q(x, 32) * 32 + q(y_px, 32),
+        "wavelength 200": q(lam, 200),
+    }
+    for name, g in groupings.items():
+        _, g = np.unique(g, return_inverse=True)
+        mu = gmean(rho[half], g[half]) if half.any() else None
+        seen = np.bincount(g[half], minlength=g.max() + 1) > 0
+        te = ~half & seen[g]
+        pred = np.zeros_like(rho)
+        pred[te] = np.pad(mu, (0, g.max() + 1 - len(mu)))[g[te]]
+        r2 = 1 - np.sum((rho[te] - pred[te]) ** 2) / np.sum(rho[te] ** 2)
+        rows.append((f"cv fraction of rho explained by {name}", float(r2)))
+        rows.append((f"  groups in {name}", float(g.max() + 1)))
+
+    J = m["J"].to_numpy().astype(np.float64)
+    v_stat = m["v_stat"].to_numpy().astype(np.float64)
+    s_rb = m["scale"].to_numpy().astype(np.float64)
+    yf = J / sfit
+    var_f = v_stat * (s_rb / sfit) ** 2
+    w = 1.0 / (var_f + (0.1 * np.maximum(yf, 0.0)) ** 2)
+    sw = np.bincount(asu, w)
+    swy = np.bincount(asu, w * yf)
+    loo_w = sw[asu] - w
+    ok = loo_w > 0
+    ihat = np.where(ok, (swy[asu] - w * yf) / np.where(ok, loo_w, 1.0), np.nan)
+    bright = ok & (m["y"].to_numpy() / np.sqrt(v_stat) > 5) & (ihat > 0) & (J > 0)
+    u = np.log(J[bright] / (sfit[bright] * ihat[bright]))
+    u = u - u.mean()
+    rb = rho[bright] - rho[bright].mean()
+    rows += [("bright observations (y / sqrt(v_stat) > 5)", float(bright.sum())),
+             ("CC(rho, u)", float(np.corrcoef(rb, u)[0, 1])),
+             ("slope of rho on u", float(np.sum(rb * u) / np.sum(u**2))),
+             ("rms u", float(np.sqrt(np.mean(u**2))))]
+    for k, v in rows:
+        print(f"{k:60s} {v: .4f}")
+    pl.DataFrame({"quantity": [r[0] for r in rows], "value": [r[1] for r in rows]}).write_csv(args.out)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--run", type=Path, required=True, help="run dir holding config_log.yaml")
@@ -164,7 +250,12 @@ def main() -> None:
                     help="override the run's scale_laue_pe_frequencies for the fitted variants")
     ap.add_argument("--score-scale", nargs="+", default=[], metavar="LABEL=CSV",
                     help="also score these per-observation scales (refl_ids, scale_fit) without fitting")
+    ap.add_argument("--decompose", type=Path, default=None,
+                    help="decompose careless's scale about this fitted scale (refl_ids, scale_fit); no fitting")
     args = ap.parse_args()
+    if args.decompose is not None:
+        decompose(args)
+        return
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     cfg = yaml.safe_load(open(args.run / "config_log.yaml"))
