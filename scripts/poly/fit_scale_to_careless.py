@@ -88,11 +88,13 @@ pixel likelihood: per step, with sigma_i^2 = v_stat_i scale_i^2 (the variance of
 --weight merge) and the Friedel-separate merged intensity profiled out by weighted least squares,
 
     I_h = sum_{i in h} s_i J_i / sigma_i^2 / sum_{i in h} s_i^2 / sigma_i^2      (held fixed in the gradient),
-    loss = mean_i (nu + 1) / 2 log(1 + z_i^2 / nu) + 1e-3 (mean_i log s_i)^2,
-    z_i = (J_i - s_i I_h) / sigma_i,   nu = --studentt-dof (64),
+    loss = mean_i (nu + 1) / 2 log(1 + z_i^2 / nu) + gamma mean_h (mean_{i in h} log s_i)^2,
+    z_i = (J_i - s_i I_h) / sigma_i,   nu = --studentt-dof (64),   gamma = --gauge-weight (0.01),
 
-with s_i divided by its geometric mean inside the likelihood, so the likelihood is exactly invariant to the
-overall level, and the second term holding that level near 1.
+with s_i divided by its geometric mean inside the likelihood. Any factor constant over a reflection -- the overall
+level, any function of d -- cancels against I_h and leaves the likelihood unchanged; careless pins it with its
+Wilson prior. Without the second term the network drifts along it to the log-scale clamp of +-15 (hewl_1118,
+2026-12-10: R-free 0.20-0.46). The term holds each reflection's mean log s near 0, i.e. it fixes only that gauge.
 
 The fitted scale is still scored against careless's log Scale in the output table.
 
@@ -527,6 +529,8 @@ def main() -> None:
                     help="override the run's scale_laue_pe_frequencies for the fitted variants")
     ap.add_argument("--target", choices=["careless", "J"], default="careless",
                     help="J: fit the scale to our J itself, careless's way (Student-t on J_i - s_i I_h, I_h profiled)")
+    ap.add_argument("--gauge-weight", type=float, default=1e-2,
+                    help="with --target J, weight of mean_h (mean_{i in h} log s_i)^2, which pins the per-reflection gauge")
     ap.add_argument("--studentt-dof", type=float, default=64.0, help="with --target J; careless config4 uses 64")
     ap.add_argument("--score-scale", nargs="+", default=[], metavar="LABEL=CSV",
                     help="also score these per-observation scales (refl_ids, scale_fit) without fitting")
@@ -626,6 +630,7 @@ def main() -> None:
             ivar = 1.0 / varJ_t[train]
             sig = varJ_t[train].sqrt()
             nu = args.studentt_dof
+            n_obs_g = torch.zeros(n_g, device=dev).index_add_(0, gt, torch.ones_like(Jt))
         for step in range(args.steps):
             opt.zero_grad()
             if args.target == "J":
@@ -638,8 +643,12 @@ def main() -> None:
                           / torch.zeros(n_g, device=dev, dtype=s_.dtype).index_add_(0, gt, ivar * s_ * s_).clamp_min(1e-30))
                 z = (Jt - s_ * ih[gt]) / sig
                 nll = (0.5 * (nu + 1) * torch.log1p(z * z / nu)).mean()
-                # and the network's own level is held near 0 so it cannot drift to the clamp
-                loss = nll + 1e-3 * log_level.pow(2)
+                # any factor constant over a reflection (the overall level, any function of d) cancels against
+                # I_h, so the likelihood leaves it free; careless pins it with its Wilson prior. Hold each
+                # reflection's mean log s near 0 so the network cannot drift along it to the clamp.
+                gm = (torch.zeros(n_g, device=dev, dtype=s_raw.dtype).index_add_(0, gt, torch.log(s_raw.clamp_min(1e-30)))
+                      / n_obs_g.clamp_min(1))
+                loss = nll + args.gauge_weight * gm[n_obs_g > 0].pow(2).mean()
                 loss.backward()
                 opt.step()
                 sched.step()
