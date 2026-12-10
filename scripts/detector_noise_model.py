@@ -75,7 +75,10 @@ def parse_args():
                    help="statistic over shoeboxes of the block-sum variances. "
                         "The median of a variance from few blocks is biased "
                         "low (8 blocks at b=6: median/mean of chi2_7 is 0.91), "
-                        "so `mean` is the unbiased one; median kept as default")
+                        "so `mean` is unbiased on clean synthetic boxes; on real "
+                        "boxes it is not robust (a spot or neighbour in a strip "
+                        "gave 11.6 on the exactly Poisson mos010 sim), so the "
+                        "median stays the default")
     return p.parse_args()
 
 
