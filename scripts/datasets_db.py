@@ -134,8 +134,11 @@ def manifest(path: Path) -> dict:
 
 def dataset_fields(p: Path, rng) -> dict:
     spec_path = p / "dataset.yaml"
-    if not spec_path.exists():
-        return dict(status="missing dataset.yaml")
+    if not spec_path.exists():  # clear what an earlier build recorded, so a purged dataset shows no stale numbers
+        keep = {"id", "name", "path", "kind", "integration_run_id", "images", "cut_by", "ingested_at", "status"}
+        cols = [ln.split()[0] for ln in SCHEMA.split("CREATE TABLE IF NOT EXISTS datasets (")[1].split(");")[0]
+                .replace("\n", " ").split(",")]
+        return {c: None for c in cols if c and c not in keep and c.isidentifier()} | dict(status="missing dataset.yaml")
     spec = yaml.safe_load(spec_path.read_text())
     g, cr = spec.get("geometry", {}), spec.get("crystal", {}) or {}
     st = (spec.get("stats", {}) or {}).get("raw") or [None, None]
