@@ -36,27 +36,138 @@ integration_runs:
 
 datasets:
   - name: mos010_pc_default_25
-    path: /n/netscratch/hekstra_lab/Lab/laldama/sims/paper_full/mos010/shoeboxes/pc_default_25
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos010/shoeboxes/pc_default_25
     kind: simulated
     integration_run: mos010_pc_laue_default
     images: datsimx mos010 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
     cut_by: scripts/physics/make_sim_shoeboxes.py cut --datsimx-* --size 25, then finalize with its default nearest-centroid overlap mask (2.4% of pixels masked, 17% of boxes touched)
   - name: mos010_pc_all_25
-    path: /n/netscratch/hekstra_lab/Lab/laldama/sims/paper_full/mos010/shoeboxes/pc_all_25
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos010/shoeboxes/pc_all_25
     kind: simulated
     integration_run: mos010_pc_laue_permissive
     images: datsimx mos010 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
     cut_by: scripts/physics/make_sim_shoeboxes.py cut --datsimx-* --size 25, then finalize with its default nearest-centroid overlap mask (5.4% of pixels masked, 34% of boxes touched)
+  - name: mos005_pc_m0_default_25
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos005/shoeboxes/pc_m0_default_25
+    kind: simulated
+    images: datsimx mos005 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl on laue-dials main d57f96e, n_macrocycles=0 (laue_dials_pc_m0), default predict, --size 25; finalize
+  - name: mos005_pc_m0_default_41
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos005/shoeboxes/pc_m0_default_41
+    kind: simulated
+    images: datsimx mos005 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl on laue-dials main d57f96e, n_macrocycles=0 (laue_dials_pc_m0), default predict, --size 41; finalize
+  - name: mos005_pc_m0_default_25_merge
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge
+    kind: simulated
+    images: datsimx mos005 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: mos005_pc_m0_default_25 with metadata for merging experiments (true photons per shoebox)
+  - name: mos025_pc_m0_default_25
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos025/shoeboxes/pc_m0_default_25
+    kind: simulated
+    images: datsimx mos025 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl on laue-dials main d57f96e, n_macrocycles=0 (laue_dials_pc_m0), default predict, --size 25; finalize
+  - name: mos025_pc_m0_default_41
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos025/shoeboxes/pc_m0_default_41
+    kind: simulated
+    images: datsimx mos025 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl on laue-dials main d57f96e, n_macrocycles=0 (laue_dials_pc_m0), default predict, --size 41; finalize
+  - name: mos025_pc_m0_default_25_merge
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos025/shoeboxes/pc_m0_default_25_merge
+    kind: simulated
+    images: datsimx mos025 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: mos025_pc_m0_default_25 with metadata for merging experiments (true photons per shoebox)
+  - name: mos050_pc_m0_default_25
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos050/shoeboxes/pc_m0_default_25
+    kind: simulated
+    images: datsimx mos050 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl on laue-dials main d57f96e, n_macrocycles=0 (laue_dials_pc_m0), default predict, --size 25; finalize
+  - name: mos050_pc_m0_default_41
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos050/shoeboxes/pc_m0_default_41
+    kind: simulated
+    images: datsimx mos050 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl on laue-dials main d57f96e, n_macrocycles=0 (laue_dials_pc_m0), default predict, --size 41; finalize
+  - name: mos050_pc_m0_default_25_merge
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos050/shoeboxes/pc_m0_default_25_merge
+    kind: simulated
+    images: datsimx mos050 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: mos050_pc_m0_default_25 with metadata for merging experiments (true photons per shoebox)
+  - name: mos005_pc_m0_default_25_merge_g30_m1p2
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge_g30_m1p2
+    kind: simulated
+    images: datsimx mos005 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: mos005_pc_m0_default_25_merge subsampled to serial-like groups of 30 at multiplicity 1.2
+  - name: mos005_pc_m0_default_25_merge_g30_m2
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge_g30_m2
+    kind: simulated
+    images: datsimx mos005 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: mos005_pc_m0_default_25_merge subsampled to serial-like groups of 30 at multiplicity 2
+  - name: mos005_pc_m0_default_25_merge_g30_m4
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge_g30_m4
+    kind: simulated
+    images: datsimx mos005 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: mos005_pc_m0_default_25_merge subsampled to serial-like groups of 30 at multiplicity 4
+  - name: mos025_pc_m0_all_25
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos025/shoeboxes/pc_m0_all_25
+    kind: simulated
+    images: datsimx mos025 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: as mos025_pc_m0_default_25, permissive laue.predict (cutoff_log_probability -20)
+  - name: mos025_pc_default_25
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos025/shoeboxes/pc_default_25
+    kind: simulated
+    images: datsimx mos025 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: laue-dials default-macrocycle run (laue_dials_pc), default predict, --size 25; misoriented (median 0.41 deg), not the mos025 reference
+  - name: mos025_pc_all_25
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos025/shoeboxes/pc_all_25
+    kind: simulated
+    images: datsimx mos025 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: laue-dials default-macrocycle run (laue_dials_pc), all predict, --size 25; misoriented (median 0.41 deg), not the mos025 reference
+  - name: mos010_pc_default_41
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos010/shoeboxes/pc_default_41
+    kind: simulated
+    images: datsimx mos010 + nanoBragg-noise photon-counting (gain 1, readout 0, calib 0)
+    cut_by: as mos010_pc_default_25, --size 41
+  - name: mos010_lauemain_default_21
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos010/shoeboxes/lauemain_default
+    kind: simulated
+    images: datsimx mos010, noisy/ shots (nanoBragg-noise with gain, readout and point spread), float32 ADU
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl laue_dials_main/integrated.refl --from-expt laue_dials_main/poly_refined.expt --dmin 1.15; finalize
+  - name: mos010_lauemain_default_25
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos010/shoeboxes/lauemain_default_25
+    kind: simulated
+    images: datsimx mos010, noisy/ shots (nanoBragg-noise with gain, readout and point spread), float32 ADU
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl laue_dials_main/integrated.refl --from-expt laue_dials_main/poly_refined.expt --dmin 1.15 --size 25; finalize
+  - name: mos010_lauemain_default_41
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos010/shoeboxes/lauemain_default_41
+    kind: simulated
+    images: datsimx mos010, noisy/ shots (nanoBragg-noise with gain, readout and point spread), float32 ADU
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl laue_dials_main/integrated.refl --from-expt laue_dials_main/poly_refined.expt --dmin 1.15 --size 41; finalize
+  - name: mos010_lauemain_all_21
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos010/shoeboxes/lauemain_all
+    kind: simulated
+    images: datsimx mos010, noisy/ shots (nanoBragg-noise with gain, readout and point spread), float32 ADU
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl laue_dials_main/integrated_all.refl --from-expt laue_dials_main/poly_refined.expt --dmin 1.15; finalize
+  - name: mos010_lauemain_all_25
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos010/shoeboxes/lauemain_all_25
+    kind: simulated
+    images: datsimx mos010, noisy/ shots (nanoBragg-noise with gain, readout and point spread), float32 ADU
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl laue_dials_main/integrated_all.refl --from-expt laue_dials_main/poly_refined.expt --dmin 1.15 --size 25; finalize
+  - name: mos010_lauemain_all_41
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos010/shoeboxes/lauemain_all_41
+    kind: simulated
+    images: datsimx mos010, noisy/ shots (nanoBragg-noise with gain, readout and point spread), float32 ADU
+    cut_by: make_sim_shoeboxes.py cut --datsimx-* --from-refl laue_dials_main/integrated_all.refl --from-expt laue_dials_main/poly_refined.expt --dmin 1.15 --size 41; finalize
   - name: simdhfr_41
-    path: /n/netscratch/hekstra_lab/Lab/laldama/sim/pytorch_41
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/simdhfr_41
     kind: simulated
     images: laue-dials paper sim (Mendez, hkl_data reference condition; Rayonix geometry, gain 0.7, readout 3, PSF), int32 CBF
     cut_by: laue-dials reflections
   - name: simdhfr_full180
-    path: /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/dhfr_sim/nanobragg_prior/full180
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/simdhfr_full180
     kind: simulated
-    images: laue-dials paper sim, as simdhfr_41
-    cut_by: scripts/physics/make_sim_shoeboxes.py at the true orientation
+    images: laue-dials paper sim, as simdhfr_41; the 180 hkl_data shots, from /n/holylabs/hekstra_lab/Users/laldama/data/simdhfr/data/hkl_data
+    cut_by: scripts/physics/make_sim_shoeboxes.py cut --size 21 (true orientation, dmin 1.2, lambda 1.02-1.18) in env ld, then finalize --size 21 in integrator-cuda-dev
+    note: rebuilt 2026-12-10 after the netscratch purge; the original (670,139 reflections) was at /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/dhfr_sim/nanobragg_prior/full180
   - name: hewl_1118
     path: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/pytorch_data
     kind: real
@@ -67,26 +178,31 @@ datasets:
     kind: real
     images: HEWL Laue, BioCARS, 1118, 360-image subset
     cut_by: laue-dials reflections
+    note: lost in the 2026-12-09 netscratch purge (path kept as it was); not rebuilt
   - name: hewl_1118_3
     path: /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/1118_hewl3/shoeboxes
     kind: real
     images: HEWL Laue, BioCARS, 1118
     cut_by: laue-dials reflections
+    note: lost in the 2026-12-09 netscratch purge (path kept as it was); not rebuilt
   - name: dhfr_1117
     path: /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/1117_ldint/shoeboxes
     kind: real
     images: DHFR Laue, BioCARS, 1117
     cut_by: laue-dials reflections
+    note: lost in the 2026-12-09 netscratch purge (path kept as it was); not rebuilt
   - name: pdz2_1116_pooled
-    path: /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/pdz2_model/pooled
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/pdz2_1116/pooled
     kind: real
-    images: PDZ2 E-field TR-Laue, 1116, sweeps pooled
-    cut_by: laue-dials reflections (deposited pipeline)
+    images: PDZ2 E-field TR-Laue, SBGrid 1116, 16 sweeps (passes c-f x off/50/100/200 ns) pooled
+    cut_by: scripts/poly/pdz2/cut_pdz2.sbatch (refltorch.mksbox-laue on each sweep's predicted.refl + poly_refined.expt from deposited/run_pdz2_ref.sh, 21x21) then pool_pdz2.py
+    note: rebuilt 2026-12-10 after the netscratch purge; the original (993,143 reflections) was at /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/pdz2_model/pooled
   - name: pdz2_1116_pooled35
-    path: /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/pdz2_model/pooled35
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/pdz2_1116/pooled35
     kind: real
-    images: PDZ2 E-field TR-Laue, 1116, sweeps pooled
-    cut_by: laue-dials reflections (deposited pipeline)
+    images: PDZ2 E-field TR-Laue, SBGrid 1116, sweeps pooled
+    cut_by: cut_pdz2.sbatch with W=35 OUT_SUB=sbox35, then pool_pdz2.py --sbox sbox35 --out pooled35 --hw 35
+    note: lost in the 2026-12-09 netscratch purge; not rebuilt
   - name: hewl_9b7c
     path: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/pytorch_data
     kind: real
@@ -107,3 +223,4 @@ datasets:
     kind: real
     images: SBGrid 821, monochromatic
     cut_by: DIALS reflections
+    note: lost in the 2026-12-09 netscratch purge (path kept as it was); not rebuilt

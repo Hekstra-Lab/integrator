@@ -60,7 +60,7 @@ loss:
 data_loader:
   name: polychromatic_data
   args:
-    data_dir: /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/dhfr_sim/nanobragg_prior/full180
+    data_dir: /n/holylabs/hekstra_lab/Users/laldama/data/simdhfr_full180
     batch_size: 256
     validation_split: 0.2
     num_workers: 8

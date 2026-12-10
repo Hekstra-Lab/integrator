@@ -85,7 +85,7 @@ loss:
 data_loader:
   name: polychromatic_data
   args:
-    data_dir: /n/netscratch/hekstra_lab/Lab/laldama/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge_g30_m1p2
+    data_dir: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge_g30_m1p2
     batch_size: 2048
     validation_split: 0.2
     num_workers: 8
@@ -98,7 +98,7 @@ data_loader:
     group_by_key: nonanom_id
     extra_columns: [scale_group, true_group_scale]
     max_obs_per_hkl: null
-    shoebox_file_names: {data_dir: /n/netscratch/hekstra_lab/Lab/laldama/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge_g30_m1p2,
+    shoebox_file_names: {data_dir: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge_g30_m1p2,
       counts: counts.npy, masks: masks.npy, reference: metadata.npy, standardized_counts: null}
 trainer: {max_epochs: 60, accelerator: gpu, devices: 1, logger: true, precision: '32', check_val_every_n_epoch: 5,
   log_every_n_steps: 10, deterministic: false, enable_checkpointing: true, gradient_clip_val: 1.0, gradient_clip_algorithm: norm}

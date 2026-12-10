@@ -114,7 +114,7 @@ loss:
 data_loader:
   name: polychromatic_data
   args:
-    data_dir: /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/pdz2_model/pooled
+    data_dir: /n/holylabs/hekstra_lab/Users/laldama/data/pdz2_1116/pooled
     batch_size: 512
     validation_split: 0.2
     num_workers: 8
@@ -152,4 +152,4 @@ checkpoint:
   mode: min
 
 output:
-  refl_file: /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/pdz2_model/pooled/predictions.refl
+  refl_file: /n/holylabs/hekstra_lab/Users/laldama/data/pdz2_1116/pooled/predictions.refl
