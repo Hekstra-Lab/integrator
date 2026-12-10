@@ -337,3 +337,30 @@ def test_careless_net_links():
         loc = sf.net(sf._features(lam, x, y, d, img, None)).squeeze(-1)
         core = torch.nn.functional.softplus(loc, beta=10.0) if sf.link == "linear" else loc.exp()
         assert torch.allclose(sf(lam, x, y, d, img), core * sf.image_log_scale(img).squeeze(-1).exp(), rtol=1e-5)
+
+
+def test_difference_merging_config_builds_trains_and_reaches_scale_and_encoders():
+    """`_enc_std_diff`: svae_difference_merging, the `_enc_std` config with only `integrator.name` changed."""
+    import yaml
+
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc_std_diff.yaml").read_text())
+    base = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc_std.yaml").read_text())
+    files = cfg["data_loader"]["args"]["shoebox_file_names"]
+    assert files["reference"] == "metadata_merge_friedel.pt"
+    same = {**cfg, "integrator": {**cfg["integrator"], "name": "svae_merging"}}
+    same["data_loader"] = {**cfg["data_loader"], "args": {**cfg["data_loader"]["args"],
+                           "shoebox_file_names": {**files, "reference": "metadata_merge.pt"}}}
+    assert same == base
+    model = construct_integrator(cfg).train()
+    assert type(model).__name__ == "SVAEDifferenceMergingIntegrator"
+    assert type(model.scale_fn).__name__ == "LaueMLPScale"
+    counts, shoebox, mask, md = _batch()
+    md["friedel_plus"] = md["centric"] | (md["asu_id"] % 2 == 0)
+    torch.manual_seed(0)
+    out = model._step((counts, shoebox, mask, md), "train")
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    dead = [n for n, p in model.named_parameters()
+            if p.requires_grad and (n.startswith("scale_fn.") or n.startswith("encoders."))
+            and (p.grad is None or float(p.grad.abs().sum()) == 0)]
+    assert not dead, dead
