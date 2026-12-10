@@ -69,6 +69,9 @@ POSE_STATS = os.environ.get("POSE_STATS", "0") == "1"
 # `batch_pi_rate`, `batch_pb_conc`, `batch_pb_rate`. With the counts, mask and
 # profile already stored, that is everything `exact_posterior_check.py` needs
 # to compute the exact posterior of (I, B) given the profile by quadrature.
+# It also stores the Rao-Blackwellized export the run would write with
+# `--rb-export`, `batch_i_rb`, `batch_var_rb`, `batch_var_rb_cond` and
+# `batch_var_rb_profile`, computed by the run's own `_add_rao_blackwell`.
 QI = os.environ.get("QI", "0") == "1"
 GRID = 3
 
@@ -349,6 +352,17 @@ def posterior_params(model, out, metadata, device) -> dict:
     if loss is not None and hasattr(loss, "_background_prior"):
         c, r = loss._background_prior(metadata.get("group_label"), metadata, device)
         res["batch_pb_conc"], res["batch_pb_rate"] = arr(c, n), arr(r, n)
+    fo = out.get("forward_out")
+    if isinstance(fo, dict) and hasattr(model, "_add_rao_blackwell"):
+        keep = model.predict_keys
+        model.predict_keys = list(keep) + ["i_rb", "var_rb"]
+        try:
+            model._add_rao_blackwell(fo)
+        finally:
+            model.predict_keys = keep
+        for k in ("i_rb", "var_rb", "var_rb_cond", "var_rb_profile"):
+            if k in fo:
+                res[f"batch_{k}"] = arr(fo[k], n)
     return res
 
 
@@ -551,7 +565,8 @@ def main() -> int:
                     "batch_counts", "batch_mask", "batch_d",
                     "batch_qi_conc", "batch_qi_rate", "batch_qbg_conc",
                     "batch_qbg_rate", "batch_pi_conc", "batch_pi_rate",
-                    "batch_pb_conc", "batch_pb_rate",
+                    "batch_pb_conc", "batch_pb_rate", "batch_i_rb",
+                    "batch_var_rb", "batch_var_rb_cond", "batch_var_rb_profile",
                     "named_refl_id", "named_gate", "named_profile",
                     "named_counts", "named_mask", "named_d",
                     "named_x", "named_y", "named_image", "named_h", "named_k", "named_l"):
