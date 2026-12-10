@@ -33,6 +33,10 @@
 #                     DIALS/phenix/peaks as a CPU job on $CPU_PARTITION
 #                     (SKIP_PREDICT=1, SCORE_WALLTIME, default 08:00:00), so
 #                     the GPU is not held through CPU work. Not with --merged.
+#                     PREDICT_DONE=1 in the environment skips the GPU predict
+#                     and submits the CPU job alone, for a run whose predict
+#                     succeeded and whose scoring failed:
+#                     PREDICT_DONE=1 ./run_all.sh --from pipeline --cpu-scoring ...
 #   --no-preflight    skip the pre-submission validation
 #
 # RB_EXPORT=1 in the environment is passed to the pipeline stage (03_pipeline.sh).
@@ -141,9 +145,15 @@ if [[ "$from_i" -le 1 && "$to_i" -ge 1 ]]; then
     pipe_env="RUN_DIR=$run_dir PROCESS_CFG=$PROCESS_CFG SCORE_EPOCHS=$SCORE_EPOCHS MERGED=$MERGED RB_EXPORT=${RB_EXPORT:-0}"
     if [[ "$CPU_SCORING" == "1" ]]; then
         [[ "$MERGED" == "1" ]] && { echo "ERROR: --cpu-scoring is for the DIALS chain, not --merged" >&2; exit 1; }
-        jobs[predict]=$(submit predict "$dep" "${GPU_ARGS[@]}" -t "${PREDICT_WALLTIME:-02:00:00}" \
-            -J predict -o "predict_%j.out" -e "predict_%j.err" \
-            --wrap "cd $KIT_DIR && $pipe_env PREDICT_ONLY=1 ./03_pipeline.sh")
+        if [[ "${PREDICT_DONE:-0}" == "1" ]]; then
+            # the predictions are already on disk (a scoring job failed after
+            # its predict succeeded): submit the CPU stage alone, no GPU
+            jobs[predict]="$dep"
+        else
+            jobs[predict]=$(submit predict "$dep" "${GPU_ARGS[@]}" -t "${PREDICT_WALLTIME:-02:00:00}" \
+                -J predict -o "predict_%j.out" -e "predict_%j.err" \
+                --wrap "cd $KIT_DIR && $pipe_env PREDICT_ONLY=1 ./03_pipeline.sh")
+        fi
         jobs[pipeline]=$(submit pipeline "${jobs[predict]}" \
             -p "${CPU_PARTITION:-shared}" -t "${SCORE_WALLTIME:-08:00:00}" -c 4 --mem=32G \
             -J pipeline -o "pipeline_%j.out" -e "pipeline_%j.err" \
