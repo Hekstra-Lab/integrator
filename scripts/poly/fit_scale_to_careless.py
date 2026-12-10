@@ -99,6 +99,17 @@ holds the mean log s in each of 100 equal-count d bins near 0. `--gauge reflecti
 log s near 0 instead; that also removes the part of s common to a reflection's observations through their
 wavelengths, which is not a gauge, and gave R-free 0.2200 with --weight merge.
 
+`--ih wilson` replaces the least-squares I_h with careless's prior: each Friedel mate gets the acentric Wilson
+prior p(I) = exp(-I / Sigma_b) / Sigma_b, Sigma_b fixed at the mean least-squares I_h over the reflections of d bin b
+under the initial (flat) scale, which is careless's Sigma = 1 in the gauge where s carries no d falloff. With the
+Gaussian approximation to the likelihood the posterior is a normal truncated at 0,
+
+    mu_h = (sum_i s_i J_i / sigma_i^2 - 1 / Sigma_b) v_h,   v_h = 1 / sum_i s_i^2 / sigma_i^2,
+
+and the scale is fitted to E[z_i^2] = ((J_i - s_i E[I_h])^2 + s_i^2 Var[I_h]) / sigma_i^2 inside the Student-t,
+so the uncertainty of a weak reflection reaches the scale the way careless's variational q(F) carries it.
+Centric reflections get the same exponential prior here, not careless's centric Wilson.
+
 The fitted scale is still scored against careless's log Scale in the output table.
 
 Usage (cluster, integrator-cuda-dev, one GPU):
@@ -111,6 +122,7 @@ Usage (cluster, integrator-cuda-dev, one GPU):
 
 import argparse
 import copy
+import math
 from pathlib import Path
 
 import numpy as np
@@ -538,6 +550,9 @@ def main() -> None:
                     help="with --target J, what --gauge-weight pins: the mean log s per d bin (100 equal-count bins), or per "
                          "reflection (asu_id); the second also removes the part of s shared across a reflection's wavelengths")
     ap.add_argument("--print-every", type=int, default=500)
+    ap.add_argument("--ih", choices=["wls", "wilson"], default="wls",
+                    help="with --target J, the merged intensity: weighted least squares, or the truncated-normal "
+                    "posterior under a per-d-bin exponential Wilson prior with its variance carried into the scale")
     ap.add_argument("--studentt-dof", type=float, default=64.0, help="with --target J; careless config4 uses 64")
     ap.add_argument("--score-scale", nargs="+", default=[], metavar="LABEL=CSV",
                     help="also score these per-observation scales (refl_ids, scale_fit) without fitting")
@@ -642,6 +657,22 @@ def main() -> None:
             d_tr = ct[3]
             d_bin = torch.bucketize(d_tr, torch.quantile(d_tr, torch.linspace(0, 1, 101, device=dev)[1:-1]))
             n_obs_d = torch.zeros(100, device=dev).index_add_(0, d_bin, torch.ones_like(Jt))
+            if args.ih == "wilson":
+                # Sigma_b: mean least-squares I_h over the reflections of each d bin, under the initial scale
+                with torch.no_grad():
+                    s0 = sf(*ct)
+                    s0 = s0 * torch.exp(-torch.log(s0.clamp_min(1e-30)).mean())
+                    ih0 = (torch.zeros(n_g, device=dev).index_add_(0, gt, ivar * s0 * Jt)
+                           / torch.zeros(n_g, device=dev).index_add_(0, gt, ivar * s0 * s0).clamp_min(1e-30))
+                    bin_g = torch.zeros(n_g, dtype=torch.long, device=dev).scatter_reduce(
+                        0, gt, d_bin, "amax", include_self=False)
+                    seen = n_obs_g > 0
+                    sum_b = torch.zeros(100, device=dev).index_add_(0, bin_g[seen], ih0[seen])
+                    cnt_b = torch.zeros(100, device=dev).index_add_(0, bin_g[seen], torch.ones_like(ih0[seen]))
+                    sigma_b = (sum_b / cnt_b.clamp_min(1)).clamp_min(1e-6)
+                    tau_g = 1.0 / sigma_b[bin_g]
+                print(f"Wilson Sigma_b over d bins (min, median, max): {float(sigma_b.min()):.4g} "
+                      f"{float(sigma_b.median()):.4g} {float(sigma_b.max()):.4g}", flush=True)
         for step in range(args.steps):
             opt.zero_grad()
             if args.target == "J":
@@ -652,8 +683,24 @@ def main() -> None:
                 with torch.no_grad():
                     ih = (torch.zeros(n_g, device=dev, dtype=s_.dtype).index_add_(0, gt, ivar * s_ * Jt)
                           / torch.zeros(n_g, device=dev, dtype=s_.dtype).index_add_(0, gt, ivar * s_ * s_).clamp_min(1e-30))
-                z = (Jt - s_ * ih[gt]) / sig
-                nll = (0.5 * (nu + 1) * torch.log1p(z * z / nu)).mean()
+                if args.ih == "wilson":
+                    with torch.no_grad():
+                        prec = torch.zeros(n_g, device=dev, dtype=s_.dtype).index_add_(0, gt, ivar * s_ * s_)
+                        v_h = 1.0 / prec.clamp_min(1e-30)
+                        mu = (torch.zeros(n_g, device=dev, dtype=s_.dtype).index_add_(0, gt, ivar * s_ * Jt)
+                              - tau_g) * v_h
+                        sd = v_h.sqrt()
+                        a = -mu / sd
+                        # inverse Mills ratio phi(a) / (1 - Phi(a)), stable for large a through erfcx
+                        lam = math.sqrt(2.0 / math.pi) / torch.special.erfcx(a / math.sqrt(2.0))
+                        ih = mu + sd * lam
+                        var_h = (v_h * (1.0 + a * lam - lam * lam)).clamp_min(0.0)
+                    z = (Jt - s_ * ih[gt]) / sig
+                    z2 = z * z + s_ * s_ * var_h[gt] / varJ_t[train]
+                else:
+                    z = (Jt - s_ * ih[gt]) / sig
+                    z2 = z * z
+                nll = (0.5 * (nu + 1) * torch.log1p(z2 / nu)).mean()
                 # any factor constant over a reflection (the overall level, any function of d) cancels against
                 # I_h, so the likelihood leaves it free; careless pins it with its Wilson prior. Hold each
                 # reflection's mean log s near 0 so the network cannot drift along it to the clamp.
