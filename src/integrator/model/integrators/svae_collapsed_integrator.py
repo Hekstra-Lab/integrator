@@ -142,3 +142,95 @@ class SVAECollapsedIntegrator(SVAEIntegrator):
         return {"loss": total, "forward_out": {},
                 "loss_components": {"loss": total.detach(), "nll": nll.detach(), "kl": klm.detach(),
                                     "kl_prf": klm.detach(), "kl_i": zero, "kl_bg": zero}}
+
+
+class SVAECollapsedQPIntegrator(SVAECollapsedIntegrator):
+    """The collapsed bound of `svae_collapsed`, with the profile draws taken from whichever `qp` surrogate is configured.
+
+        L = E_{q(p)}[ log Z(p) ] - KL( q(p) || p(p) ),
+        log Z(p) = log integral integral p(c | I p + b) p(I) p(b) dI db
+
+    `svae_collapsed` builds its own full-covariance q(eta) and therefore needs
+    `streak_kmix_v2_profile`. This class keeps the surrogate's own q -- its
+    reparameterised draws `zp` and the profile KL the `svae` loss already uses
+    (`compute_profile_kl`) -- so it runs with `learned_basis_profile`,
+    `streak_pose_profile_3d_stable` or any other surrogate that returns
+    reparameterised samples. What changes against `svae_conjugate` is only how
+    (I, b) are treated: integrated given each profile draw rather than
+    approximated by a gate and a conjugate q(I) q(b), whose factorisation leaves
+    q(I) 2-4x too narrow on weak boxes however many coordinate sweeps are taken.
+
+    The grid is started at the Poisson maximum-likelihood point and re-centred
+    where mass reaches an edge (`collapsed_start: poisson`, `collapsed_regrid`),
+    because the least-squares start of `svae_collapsed` misses the posterior on
+    10% of 9b7c boxes under the 3-D streak profile. Needs a Poisson count
+    likelihood: log Z integrates exactly that. One encoder (the profile's).
+    """
+
+    def __init__(self, cfg, loss, encoders, surrogates, optimizer=None):
+        SVAEIntegrator.__init__(self, cfg, loss, encoders, surrogates, optimizer)
+        lik = getattr(getattr(loss, "count_likelihood", None), "name", "poisson")
+        if lik != "poisson":
+            raise ValueError(f"svae_collapsed_qp integrates a Poisson likelihood; the loss has {lik!r}")
+        if getattr(self.surrogates["qp"], "gate_extent", False):
+            raise ValueError("svae_collapsed_qp does not supply gate_extent's shape_signal")
+        self.gate_head = None
+        if "signal" not in self.encoders:
+            self.encoders["signal"] = nn.Identity()
+        self.n_eta = int(getattr(cfg, "collapsed_eta_samples", 2))
+        self.grid = int(getattr(cfg, "collapsed_grid", 64))
+        self.start = str(getattr(cfg, "collapsed_start", "poisson"))
+        self.regrid = int(getattr(cfg, "collapsed_regrid", 2))
+
+    def _bound(self, counts, shoebox, mask, metadata):
+        from integrator.model.integrators.svae_integrator import _sample_profile
+        from integrator.model.loss.kl_helpers import compute_profile_kl
+        from integrator.model.loss.wilson_loss import _DEFAULT_PROFILE_PRIOR_SCALE
+
+        counts = torch.clamp(counts, min=0)
+        b = shoebox.shape[0]
+        sb = (shoebox * mask).reshape(b, 1, *self.shoebox_shape)
+        x = self.encoders["profile"](self._profile_encoder_input(sb, metadata))
+        qp = self.surrogates["qp"](x, mc_samples=self.n_eta, metadata=metadata, mask=mask, counts=counts)
+        zp = _sample_profile(qp, self.n_eta)  # (B, S, P)
+        dev = counts.device
+        kl = compute_profile_kl(qp, getattr(qp, "prior_scale", _DEFAULT_PROFILE_PRIOR_SCALE),
+                                self.loss.profile_kl_weight, dev)
+        a_I, r_I = self.loss.intensity_prior_params(metadata, dev)
+        a_b, r_b = self._background_prior(metadata, dev)
+        c = counts.reshape(b, -1)
+        m = mask.reshape(b, -1).to(c.dtype)
+        log_z, posts, profiles = [], [], []
+        for s in range(min(self.n_eta, zp.shape[1])):
+            p = zp[:, s]
+            lz, q = collapsed_log_z(c, m, p, a_I, r_I, a_b, r_b, grid=self.grid,
+                                    start=self.start, regrid=self.regrid)
+            log_z.append(lz)
+            posts.append(q)
+            profiles.append(p)
+        e_log_z = torch.stack(log_z).mean(0).to(x.dtype)
+        return e_log_z, kl, posts, profiles, qp
+
+    def _forward_impl(self, counts, shoebox, mask, metadata) -> dict[str, Any]:
+        e_log_z, kl, posts, profiles, qp = self._bound(counts, shoebox, mask, metadata)
+        with torch.no_grad():
+            mI = torch.stack([q.mean_var_I()[0] for q in posts])
+            vI = torch.stack([q.mean_var_I()[1] for q in posts])
+            mb = torch.stack([q.mean_var_b()[0] for q in posts])
+            vb = torch.stack([q.mean_var_b()[1] for q in posts])
+            # law of total variance over the profile draws
+            i_mean, i_var = mI.mean(0), vI.mean(0) + mI.var(0, unbiased=False)
+            b_mean, b_var = mb.mean(0), vb.mean(0) + mb.var(0, unbiased=False)
+            f = profiles[0].dtype
+            qi = torch.distributions.Gamma((i_mean**2 / i_var).to(f), (i_mean / i_var).to(f))
+            qbg = torch.distributions.Gamma((b_mean**2 / b_var).to(f), (b_mean / b_var).to(f))
+            zp = torch.stack(profiles, 1)  # (B, S, P)
+            S = zp.shape[1]
+            zI = qi.sample([S]).permute(1, 0).unsqueeze(-1)
+            zbg = qbg.sample([S]).permute(1, 0).unsqueeze(-1)
+        out = IntegratorBaseOutputs(rates=zI * zp + zbg, counts=counts, mask=mask, qbg=qbg,
+                                    qp=qp, qi=qi, zp=zp, zbg=zbg, metadata=metadata)
+        out = _assemble_outputs(out)
+        out["log_evidence"] = e_log_z.detach()
+        _add_group_outputs(out, metadata, self.loss)
+        return {"forward_out": out, "qp": qp, "qi": qi, "qbg": qbg}

@@ -83,8 +83,22 @@ def log_lik(c: Tensor, m: Tensor, I: Tensor, b: Tensor, p: Tensor) -> Tensor:
 
 
 def collapsed(c: Tensor, m: Tensor, p: Tensor, a_I: Tensor, r_I: Tensor, a_b: Tensor, r_b: Tensor,
-              grid: int = 128, newton_b: int = 6, width: float = 9.0) -> Collapsed:
-    """Grid posterior of I with b integrated by Laplace; c, m, p (B, P); priors (B,) each."""
+              grid: int = 128, newton_b: int = 6, width: float = 9.0,
+              start: str = "lsq", regrid: int = 0) -> Collapsed:
+    """Grid posterior of I with b integrated by Laplace; c, m, p (B, P); priors (B,) each.
+
+    `start: "lsq"` (the default, unchanged) centres the grid on unweighted least
+    squares. Where the profile fits a bright box imperfectly that start lies
+    many posterior standard deviations above the Poisson posterior and the grid
+    misses it: on 9b7c with the 3-D streak profile, 198 of 2,048 boxes were off
+    by more than 0.5 sd and the worst by 38 sd. `start: "poisson"` refines the
+    start by iteratively reweighted least squares with weights 1 / (I p + b),
+    the Poisson maximum-likelihood point. `regrid` re-centres the grid on the
+    computed posterior mean, +- `width` posterior sd, that many times wherever
+    more than 1e-6 of the mass sits in an end cell that is not at I = 0.
+    """
+    if start not in ("lsq", "poisson"):
+        raise ValueError(f"start must be 'lsq' or 'poisson'; got {start!r}")
     c, m, p = c.double(), m.double(), p.double()
     a_I, r_I, a_b, r_b = (torch.as_tensor(x, dtype=torch.float64, device=c.device).expand(c.shape[0])
                           for x in (a_I, r_I, a_b, r_b))
@@ -94,11 +108,39 @@ def collapsed(c: Tensor, m: Tensor, p: Tensor, a_I: Tensor, r_I: Tensor, a_b: Te
     for _ in range(3):  # least-squares start of (I, b)
         i_s = ((p * (c - b_s[:, None]) * m).sum(-1) / s2).clamp_min(0)
         b_s = (((c - i_s[:, None] * p) * m).sum(-1) / n).clamp_min(0.05)
+    if start == "poisson":
+        for _ in range(20):
+            wt = m / (i_s[:, None] * p + b_s[:, None]).clamp_min(1e-6)
+            spp, sp1, s11 = (wt * p * p).sum(-1), (wt * p).sum(-1), wt.sum(-1)
+            spc, s1c = (wt * p * c).sum(-1), (wt * c).sum(-1)
+            det = (spp * s11 - sp1 * sp1).clamp_min(1e-12)
+            i_s = ((s11 * spc - sp1 * s1c) / det).clamp_min(0)
+            b_s = ((s1c - i_s * sp1) / s11.clamp_min(1e-12)).clamp_min(0.05)
     lam = i_s[:, None] * p + b_s[:, None]
     fii, fib, fbb = (m * p * p / lam).sum(-1), (m * p / lam).sum(-1), (m / lam).sum(-1)
     sd = (1 / (fii - fib**2 / fbb).clamp_min(1e-12)).sqrt()
     lo = (i_s - width * sd).clamp_min(0)
     hi = i_s + width * sd + 3
+    for _pass in range(regrid + 1):
+        q = _grid_posterior(c, m, p, a_I, r_I, a_b, r_b, lo, hi, b_s, grid, newton_b)
+        if _pass == regrid:
+            return q
+        edge = (q.w[:, -1] > 1e-6) | ((q.w[:, 0] > 1e-6) & (lo > 0))
+        if not bool(edge.any()):
+            return q
+        mu, var = q.mean_var_I()
+        sdq = var.clamp_min(1e-12).sqrt()
+        # widen by the edge's own extent as well, in case the posterior sd
+        # computed on a truncated grid is itself too small
+        span = torch.maximum(width * sdq, (hi - lo))
+        lo = torch.where(edge, (mu - span).clamp_min(0), lo)
+        hi = torch.where(edge, mu + span + 3, hi)
+        b_s = torch.where(edge, (q.w * q.b_hat).sum(1), b_s)
+    return q
+
+
+def _grid_posterior(c, m, p, a_I, r_I, a_b, r_b, lo, hi, b_s, grid, newton_b) -> Collapsed:
+    """The grid posterior of I on [lo, hi] with b by Laplace, from start b_s; see `collapsed`."""
     t = (torch.arange(grid, dtype=torch.float64, device=c.device) + 0.5) / grid
     xs = lo[:, None] + (hi - lo)[:, None] * t
     b = b_s[:, None].expand(-1, grid).clone()
@@ -242,7 +284,8 @@ def collapsed_mixture(qp, phi: Tensor, fxy: Tensor, c: Tensor, m: Tensor, eta_lo
 
 
 def collapsed_log_z(c: Tensor, m: Tensor, p: Tensor, a_I: Tensor, r_I: Tensor, a_b: Tensor, r_b: Tensor,
-                    grid: int = 64, newton_b: int = 6, width: float = 9.0) -> tuple[Tensor, Collapsed]:
+                    grid: int = 64, newton_b: int = 6, width: float = 9.0,
+                    start: str = "lsq", regrid: int = 0) -> tuple[Tensor, Collapsed]:
     """log Z(p), differentiable in p, and the (detached) `Collapsed` posterior.
 
     The grid range and the modes b*(I) are found without gradient; log Z is then
@@ -252,7 +295,8 @@ def collapsed_log_z(c: Tensor, m: Tensor, p: Tensor, a_I: Tensor, r_I: Tensor, a
     graph. Everything is float64.
     """
     with torch.no_grad():
-        q = collapsed(c, m, p.detach(), a_I, r_I, a_b, r_b, grid=grid, newton_b=newton_b, width=width)
+        q = collapsed(c, m, p.detach(), a_I, r_I, a_b, r_b, grid=grid, newton_b=newton_b, width=width,
+                      start=start, regrid=regrid)
     c, m, p = c.double(), m.double(), p.double()
     B = c.shape[0]
     a_I, r_I, a_b, r_b = (torch.as_tensor(x, dtype=torch.float64, device=c.device).expand(B) for x in (a_I, r_I, a_b, r_b))

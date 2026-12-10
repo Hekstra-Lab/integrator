@@ -329,6 +329,14 @@ class IntegratorCfg:
     """`svae_collapsed` only: reparameterised draws of eta per reflection in the bound."""
     collapsed_grid: int = 64
     """`svae_collapsed` only: grid points in I for the collapsed log evidence."""
+    collapsed_start: str = "poisson"
+    """`svae_collapsed_qp` only: where the grid in I is centred, `poisson` (the
+    Poisson maximum-likelihood point by reweighted least squares) or `lsq`
+    (unweighted least squares, what `svae_collapsed` uses). `svae_collapsed`
+    does not read it."""
+    collapsed_regrid: int = 2
+    """`svae_collapsed_qp` only: passes re-centring the grid where posterior
+    mass reaches an end cell away from I = 0. `svae_collapsed` does not read it."""
     profile_coord_channels: bool = False
     """Give the profile encoder two extra channels holding each pixel's offset
     in the beam-centred radial/tangential frame. A conv encoder is translation
