@@ -88,13 +88,16 @@ pixel likelihood: per step, with sigma_i^2 = v_stat_i scale_i^2 (the variance of
 --weight merge) and the Friedel-separate merged intensity profiled out by weighted least squares,
 
     I_h = sum_{i in h} s_i J_i / sigma_i^2 / sum_{i in h} s_i^2 / sigma_i^2      (held fixed in the gradient),
-    loss = mean_i (nu + 1) / 2 log(1 + z_i^2 / nu) + gamma mean_h (mean_{i in h} log s_i)^2,
+    loss = mean_i (nu + 1) / 2 log(1 + z_i^2 / nu) + gamma mean_b (mean_{i in b} log s_i)^2,   b = d bin,
     z_i = (J_i - s_i I_h) / sigma_i,   nu = --studentt-dof (64),   gamma = --gauge-weight (0.01),
 
 with s_i divided by its geometric mean inside the likelihood. Any factor constant over a reflection -- the overall
 level, any function of d -- cancels against I_h and leaves the likelihood unchanged; careless pins it with its
 Wilson prior. Without the second term the network drifts along it to the log-scale clamp of +-15 (hewl_1118,
-2026-12-10: R-free 0.20-0.46). The term holds each reflection's mean log s near 0, i.e. it fixes only that gauge.
+2026-12-10: R-free 0.20-0.46). The network can only reach that null space through d, so `--gauge d` (default)
+holds the mean log s in each of 100 equal-count d bins near 0. `--gauge reflection` holds each reflection's mean
+log s near 0 instead; that also removes the part of s common to a reflection's observations through their
+wavelengths, which is not a gauge, and gave R-free 0.2200 with --weight merge.
 
 The fitted scale is still scored against careless's log Scale in the output table.
 
@@ -531,6 +534,10 @@ def main() -> None:
                     help="J: fit the scale to our J itself, careless's way (Student-t on J_i - s_i I_h, I_h profiled)")
     ap.add_argument("--gauge-weight", type=float, default=1e-2,
                     help="with --target J, weight of mean_h (mean_{i in h} log s_i)^2, which pins the per-reflection gauge")
+    ap.add_argument("--gauge", choices=["d", "reflection"], default="d",
+                    help="with --target J, what --gauge-weight pins: the mean log s per d bin (100 equal-count bins), or per "
+                         "reflection (asu_id); the second also removes the part of s shared across a reflection's wavelengths")
+    ap.add_argument("--print-every", type=int, default=500)
     ap.add_argument("--studentt-dof", type=float, default=64.0, help="with --target J; careless config4 uses 64")
     ap.add_argument("--score-scale", nargs="+", default=[], metavar="LABEL=CSV",
                     help="also score these per-observation scales (refl_ids, scale_fit) without fitting")
@@ -631,6 +638,10 @@ def main() -> None:
             sig = varJ_t[train].sqrt()
             nu = args.studentt_dof
             n_obs_g = torch.zeros(n_g, device=dev).index_add_(0, gt, torch.ones_like(Jt))
+            # d bins for --gauge d: 100 equal-count bins of the training observations' resolution
+            d_tr = ct[3]
+            d_bin = torch.bucketize(d_tr, torch.quantile(d_tr, torch.linspace(0, 1, 101, device=dev)[1:-1]))
+            n_obs_d = torch.zeros(100, device=dev).index_add_(0, d_bin, torch.ones_like(Jt))
         for step in range(args.steps):
             opt.zero_grad()
             if args.target == "J":
@@ -646,15 +657,22 @@ def main() -> None:
                 # any factor constant over a reflection (the overall level, any function of d) cancels against
                 # I_h, so the likelihood leaves it free; careless pins it with its Wilson prior. Hold each
                 # reflection's mean log s near 0 so the network cannot drift along it to the clamp.
-                gm = (torch.zeros(n_g, device=dev, dtype=s_raw.dtype).index_add_(0, gt, torch.log(s_raw.clamp_min(1e-30)))
-                      / n_obs_g.clamp_min(1))
-                loss = nll + args.gauge_weight * gm[n_obs_g > 0].pow(2).mean()
+                ls_raw = torch.log(s_raw.clamp_min(1e-30))
+                if args.gauge == "reflection":
+                    gm = torch.zeros(n_g, device=dev, dtype=ls_raw.dtype).index_add_(0, gt, ls_raw) / n_obs_g.clamp_min(1)
+                    pen = gm[n_obs_g > 0].pow(2).mean()
+                else:
+                    gm = torch.zeros(100, device=dev, dtype=ls_raw.dtype).index_add_(0, d_bin, ls_raw) / n_obs_d.clamp_min(1)
+                    pen = gm[n_obs_d > 0].pow(2).mean()
+                loss = nll + args.gauge_weight * pen
                 loss.backward()
                 opt.step()
                 sched.step()
-                if step % 500 == 0 or step == args.steps - 1:
-                    print(f"{v} step {step} student-t nll {float(nll):.5f} rms z {float(z.detach().pow(2).mean().sqrt()):.4f}",
-                          flush=True)
+                if step % args.print_every == 0 or step == args.steps - 1:
+                    qs = torch.quantile(ls_raw.detach()[:: max(1, ls_raw.numel() // 100_000)],
+                                        torch.tensor([0.0, 0.01, 0.5, 0.99, 1.0], device=dev))
+                    print(f"{v} step {step} student-t nll {float(nll):.5f} rms z {float(z.detach().pow(2).mean().sqrt()):.4f}"
+                          f" log s quantiles (0, 1, 50, 99, 100%) {[round(float(a), 2) for a in qs]}", flush=True)
                 continue
             f = torch.log(sf(*ct).clamp_min(1e-30))
             r2 = within(f - tt, gt, n_g, wt).pow(2)
