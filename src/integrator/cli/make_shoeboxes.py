@@ -89,11 +89,12 @@ def parse_args():
     common.add_argument(
         "--w",
         type=int,
-        default=21,
-        help="window width (odd)",
+        default=None,
+        help="window width (odd); default 25 with --laue, 21 otherwise",
     )
     common.add_argument(
-        "--h", type=int, default=21, help="window height (odd)"
+        "--h", type=int, default=None,
+        help="window height (odd); default 25 with --laue, 21 otherwise",
     )
     common.add_argument(
         "--d",
@@ -187,7 +188,12 @@ def parse_args():
         default=None,
         help="keep only reflections whose image_num is < this value",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    # Laue boxes default to 25x25: a streak at the detector edge does not fit 21
+    side = 25 if args.laue else 21
+    args.w = side if args.w is None else args.w
+    args.h = side if args.h is None else args.h
+    return args
 
 
 def _require(args, names):

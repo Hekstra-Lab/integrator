@@ -7,19 +7,19 @@
 #SBATCH -J cut_pdz2
 # Step 2 of the PDZ2 chain: cut one sweep's shoeboxes with refltorch.mksbox-laue
 # from the reference run's predicted.refl and poly_refined.expt (no integrated.refl
-# needed), 21x21x1, uint16. One array task per sweep, in pool_pdz2.py's order.
+# needed), 25x25x1 by default (W=21 for the box the reported PDZ2 results used), uint16. One array task per sweep, in pool_pdz2.py's order.
 # The original invocation was purged with the shoeboxes on 2026-12-09 and was never
 # committed; the arguments are the ones docs/methods.md records.
 #
 #   REF_ROOT=.../pdz2_ref OUT_ROOT=/n/holylabs/.../data/pdz2_1116 sbatch cut_pdz2.sbatch
-#   then: python pool_pdz2.py --root $OUT_ROOT --sbox sbox --out pooled
+#   then: python pool_pdz2.py --root $OUT_ROOT --sbox sbox25 --out pooled25 --hw 25
 #
-# W=35 OUT_SUB=sbox35 for the 35x35 set.
+# Output goes to sbox<W> (sbox for W=21, the name the reported results used).
 set -euo pipefail
 REF_ROOT=${REF_ROOT:?REF_ROOT must be set (the laue-dials reference run directory)}
 OUT_ROOT=${OUT_ROOT:?OUT_ROOT must be set}
-W=${W:-21}
-OUT_SUB=${OUT_SUB:-sbox}
+W=${W:-25}
+if [[ $W == 21 ]]; then OUT_SUB=${OUT_SUB:-sbox}; else OUT_SUB=${OUT_SUB:-sbox$W}; fi
 GAIN_STR=${GAIN_STR:-0,3}
 SWEEPS=($(for p in c d e f; do for t in off 50ns 100ns 200ns; do echo ${p}_${t}; done; done))
 s=${SWEEPS[$SLURM_ARRAY_TASK_ID]}

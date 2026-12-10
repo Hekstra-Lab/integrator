@@ -379,7 +379,7 @@ def main():
     c.add_argument("--dmin", type=float, default=1.2)
     c.add_argument("--lambda-min", type=float, default=1.02)
     c.add_argument("--lambda-max", type=float, default=1.18)
-    c.add_argument("--size", type=int, default=21)
+    c.add_argument("--size", type=int, default=25, help="box side; Laue default 25 (was 21 before 2026-12-10)")
     c.add_argument("--test-fraction", type=float, default=0.1)
     c.add_argument(
         "--from-refl",
@@ -395,7 +395,7 @@ def main():
     c.add_argument("--geom", default=None, help="the datsimx run's geom_run<run>.expt")
     f = sub.add_parser("finalize")
     f.add_argument("--out", required=True)
-    f.add_argument("--size", type=int, default=21)
+    f.add_argument("--size", type=int, default=25, help="box side; must match cut")
     f.add_argument("--nproc", type=int, default=8)
     f.add_argument("--no-mask-overlap", action="store_true")
     args = ap.parse_args()

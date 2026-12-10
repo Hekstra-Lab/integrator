@@ -18,7 +18,7 @@ import argparse
 ap = argparse.ArgumentParser()
 ap.add_argument("--sbox", default="sbox")
 ap.add_argument("--out", default="pooled")
-ap.add_argument("--hw", type=int, default=21)
+ap.add_argument("--hw", type=int, default=25, help="box side; the reported PDZ2 results used 21")
 ap.add_argument("--root", default="/n/netscratch/hekstra_lab/Lab/laldama/laue_runs/pdz2_model",
                 help="directory holding --sbox and receiving --out (either may be absolute)")
 _a = ap.parse_args()
