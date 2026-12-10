@@ -19,9 +19,11 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--sbox", default="sbox")
 ap.add_argument("--out", default="pooled")
 ap.add_argument("--hw", type=int, default=21)
+ap.add_argument("--root", default="/n/netscratch/hekstra_lab/Lab/laldama/laue_runs/pdz2_model",
+                help="directory holding --sbox and receiving --out (either may be absolute)")
 _a = ap.parse_args()
 
-M = Path("/n/netscratch/hekstra_lab/Lab/laldama/laue_runs/pdz2_model")
+M = Path(_a.root)
 SBOX, OUT = M / _a.sbox, M / _a.out
 OUT.mkdir(parents=True, exist_ok=True)
 SWEEPS = [f"{p}_{t}" for p in "cdef" for t in ("off", "50ns", "100ns", "200ns")]

@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-384 scripts.
+387 scripts.
 
 ## Start here
 
@@ -81,6 +81,7 @@ per job, and it lives in the repo".
 | `poly/pdz2/arm_pdz2.sbatch` * | Take one trained arm through predict -> per-sweep MTZs -> the REFERENCE pipeline |
 | `poly/pdz2/build_swap_trees.py` | Build four PDZ2 trees that cross our intensities with our sigmas. |
 | `poly/pdz2/collect_rfree.py` | Collect PDZ2 off-state R factors across arms and careless replicates. |
+| `poly/pdz2/cut_pdz2.sbatch` | Step 2 of the PDZ2 chain: cut one sweep's shoeboxes with refltorch.mksbox-laue |
 | `poly/pdz2/fix_manifest_stats.py` | Recompute a dataset manifest's normalization statistics from the counts on disk. |
 | `poly/pdz2/ml_arm.sbatch` | Prior-free ML intensities through the reference reduction. FLOOR unset keeps the |
 | `poly/pdz2/ml_from_preds.py` | Prior-free profile-fit intensities from any arm's predicted profiles. |
@@ -101,6 +102,7 @@ per job, and it lives in the repo".
 | script | what it does |
 |---|---|
 | `poly/pdz2/deposited/careless-cdef-ohp-mlpw.sh` | This is an example careless script, hardcoded for analyzing PDZ2 EFX data, and used for running on Harvard's computing cluster. In line 16 and 17 of this script |
+| `poly/pdz2/deposited/concat.sbatch` | expt_concat.py over the 16 sweeps' integrated.mtz, as reduce-slurm.sh calls it. |
 | `poly/pdz2/deposited/custom_ccsym-overall.py` | CCsym over all shells at once |
 | `poly/pdz2/deposited/custom_ccsym.py` | CCsym: half-dataset correlation of F(h) - F(2-fold h), Spearman |
 | `poly/pdz2/deposited/expt_concat.py` | Frame cuts and concatenation (MODIFIED: drops pass-d frames over 2 px RMSD) |
@@ -108,6 +110,7 @@ per job, and it lives in the repo".
 | `poly/pdz2/deposited/plot_HKLs.py` | Plot the Miller indices of a sweep |
 | `poly/pdz2/deposited/rerun_pass_d.sh` | Re-run pass d with start angle 0 (start 92 hits the laue.sequence_to_stills |
 | `poly/pdz2/deposited/run_pdz2_ref.sh` | Tutorial-faithful PDZ2 EF-X reference run: laue-dials tutorial scripts, adapted only |
+| `poly/pdz2/deposited/stats.sbatch` | stats_for_production.sh (CCpred, CCsym) on the careless output. |
 | `poly/pdz2/deposited/stats_for_production.sh` | this script uses careless to compute statistics of the resultant mtz files. This requires a conda environment with careless in it. Here, the conda environment i |
 | `poly/pdz2/deposited/wdm.py` | Weighted difference map, rs.scaleit then rs.diffmap |
 | `poly/pdz2/deposited/wdm_peaks.py` | Peak heights of the weighted 200ns-off difference map at the residues shown in |
