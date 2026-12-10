@@ -97,6 +97,11 @@ datasets:
     kind: real
     images: HEWL monochromatic rotation, 9b7c
     cut_by: DIALS reflections
+  - name: hewl_9b7c_f720
+    path: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_9b7c/scaling_dataset_f720
+    kind: real
+    images: HEWL monochromatic rotation, 9b7c, first 720 frames
+    cut_by: scripts/mono/subset_frames.py from hewl_9b7c_scaling
   - name: sbgrid_821
     path: /n/netscratch/hekstra_lab/Lab/laldama/sbgrid/821/integrator/dataset
     kind: real

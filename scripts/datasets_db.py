@@ -10,6 +10,16 @@ regenerated from the registry and the files; it is never edited by hand.
 
 Tables (foreign keys enforced): sim_runs, noise_runs, integration_runs,
 datasets, dataset_configs; view `lineage` joins a dataset to its whole chain.
+
+Training runs and what was measured on them come from a second registry,
+`docs/runs.yaml`: one entry per run directory, naming its dataset. `build`
+reads each run's `config_log.yaml` (integrator, profile surrogate, loss), its
+checkpoints, and every scored checkpoint it can find -- for a mono run the
+`epoch_*/dials/phenix_out` under `predictions_dir` (export `posterior`) and
+under `predictions_dir/rb` (export `rb`), for any run the `scorings` the entry
+lists -- and parses R-work, R-free and the anomalous peaks with
+`integrator.utils.metrics`. Tables training_runs, scorings, peaks; view
+`results` gives one row per scored checkpoint with the three iodine sites.
 The file lives on lab storage, which is not purged; rollback journalling,
 since SQLite's WAL mode needs shared memory that network filesystems lack.
 
@@ -17,6 +27,7 @@ since SQLite's WAL mode needs shared memory that network filesystems lack.
     python scripts/datasets_db.py query "SELECT name, n_reflections, integer_valued FROM datasets"
     python scripts/datasets_db.py query "SELECT * FROM lineage WHERE dataset = 'mos010_pc_all_25'"
     python scripts/datasets_db.py schema
+    python scripts/datasets_db.py query "SELECT * FROM results WHERE dataset = 'hewl_9b7c_f720' AND epoch = 49"
 """
 
 from __future__ import annotations
@@ -58,6 +69,28 @@ CREATE TABLE IF NOT EXISTS datasets (
 CREATE TABLE IF NOT EXISTS dataset_configs (
   dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, config TEXT NOT NULL,
   PRIMARY KEY (dataset_id, config));
+CREATE TABLE IF NOT EXISTS training_runs (
+  id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, dataset_id INTEGER REFERENCES datasets(id),
+  run_dir TEXT NOT NULL, config TEXT, integrator TEXT, profile TEXT, loss TEXT, likelihood TEXT,
+  last_epoch INTEGER, n_checkpoints INTEGER, checkpoint_dir TEXT, predictions_dir TEXT, note TEXT, ingested_at TEXT);
+CREATE TABLE IF NOT EXISTS scorings (
+  id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL REFERENCES training_runs(id) ON DELETE CASCADE,
+  epoch INTEGER NOT NULL, export TEXT NOT NULL, chain TEXT NOT NULL, dir TEXT NOT NULL,
+  r_work REAL, r_free REAL, peak_method TEXT, ingested_at TEXT, UNIQUE (run_id, epoch, export, chain));
+CREATE TABLE IF NOT EXISTS peaks (
+  scoring_id INTEGER NOT NULL REFERENCES scorings(id) ON DELETE CASCADE, site TEXT NOT NULL, peakz REAL,
+  PRIMARY KEY (scoring_id, site));
+CREATE VIEW IF NOT EXISTS results AS
+  SELECT r.name AS run, d.name AS dataset, r.integrator, r.profile, s.epoch, s.export, s.chain,
+         s.r_work, s.r_free,
+         MAX(CASE WHEN p.site = 'IOD 204' THEN p.peakz END) AS iod204,
+         MAX(CASE WHEN p.site = 'IOD 206' THEN p.peakz END) AS iod206,
+         MAX(CASE WHEN p.site = 'IOD 205' THEN p.peakz END) AS iod205,
+         s.peak_method, s.dir
+  FROM scorings s JOIN training_runs r ON s.run_id = r.id
+  LEFT JOIN datasets d ON r.dataset_id = d.id
+  LEFT JOIN peaks p ON p.scoring_id = s.id
+  GROUP BY s.id;
 CREATE VIEW IF NOT EXISTS lineage AS
   SELECT d.name AS dataset, d.kind, d.mode, d.n_reflections, d.box_h || 'x' || d.box_w AS box,
          d.integer_valued, i.name AS integration_run, i.software, i.version, i.prediction,
@@ -182,6 +215,119 @@ def build(con, registry: Path) -> None:
     con.commit()
 
 
+def _epoch_of(path: Path):
+    try:
+        return int(path.name.split("_")[-1])
+    except ValueError:
+        return None
+
+
+def locate_scoring(epoch_dir: Path):
+    """(refinement log, peaks file, peak method, chain) of one scored checkpoint, or None.
+
+    Mono: `dials/phenix_out/refine_001.log` and `rs.find_peaks`'s `peaks.csv`.
+    Poly: `scaling/config4_refine/refine*/` (the last pass's log) and the per-site
+    `peak_heights.csv`, else `peaks.csv`.
+    """
+    mono = epoch_dir / "dials" / "phenix_out"
+    if (mono / "refine_001.log").exists():
+        return mono / "refine_001.log", mono / "peaks.csv", "find_peaks", "dials_phenix"
+    poly = epoch_dir / "scaling" / "config4_refine"
+    if poly.is_dir():
+        logs = sorted(poly.glob("refine*/*.log")) or sorted(poly.glob("*.log"))
+        logs = [x for x in logs if "refine" in x.name or x.name.startswith("refined")]
+        if logs:
+            ph = poly / "peak_heights.csv"
+            if ph.exists():
+                return logs[-1], ph, "site_heights", "careless_phenix"
+            return logs[-1], poly / "peaks.csv", "find_peaks", "careless_phenix"
+    return None
+
+
+def read_peaks(path: Path, method: str) -> dict[str, float]:
+    """Site label -> peak height in sigma, by the one parser in `integrator.utils.metrics`."""
+    from integrator.utils import metrics as mt
+
+    if not path.exists():
+        return {}
+    rows = (mt.peak_heights_from_csv(path) if method == "site_heights"
+            else mt.peaks_from_find_peaks_csv(path))
+    out = {}
+    for r in rows:
+        z = r.get("peakz")
+        if z is None:
+            continue
+        lab = f"{r.get('residue', '')} {r.get('seqid', '')}".strip() if r.get("residue") else (r.get("label") or r.get("site"))
+        if lab and (lab not in out or z > out[lab]):
+            out[lab] = float(z)
+    return out
+
+
+def ingest_scoring(con, run_id: int, root: Path, export: str, now: str) -> int:
+    """Upsert every scored checkpoint under `root` (its `epoch_*` directories); returns how many."""
+    from integrator.utils import metrics as mt
+
+    n = 0
+    for ep in sorted(root.glob("epoch_*")):
+        epoch = _epoch_of(ep)
+        found = locate_scoring(ep) if epoch is not None else None
+        if found is None:
+            continue
+        log, pk, method, chain = found
+        r = mt.refinement_from_phenix_log(log) or {}
+        con.execute(
+            "INSERT INTO scorings (run_id, epoch, export, chain, dir, r_work, r_free, peak_method, ingested_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(run_id, epoch, export, chain) DO UPDATE SET "
+            "dir = excluded.dir, r_work = excluded.r_work, r_free = excluded.r_free, "
+            "peak_method = excluded.peak_method, ingested_at = excluded.ingested_at",
+            (run_id, epoch, export, chain, str(ep), r.get("r_work"), r.get("r_free"), method, now))
+        sid = con.execute("SELECT id FROM scorings WHERE run_id = ? AND epoch = ? AND export = ? AND chain = ?",
+                          (run_id, epoch, export, chain)).fetchone()[0]
+        con.execute("DELETE FROM peaks WHERE scoring_id = ?", (sid,))
+        con.executemany("INSERT INTO peaks VALUES (?, ?, ?)",
+                        [(sid, k, v) for k, v in read_peaks(pk, method).items()])
+        n += 1
+    return n
+
+
+def build_runs(con, registry: Path) -> None:
+    if not registry.exists():
+        return
+    reg = yaml.safe_load(registry.read_text()) or {}
+    now = dt.datetime.now().isoformat(timespec="seconds")
+    for e in reg.get("runs", []):
+        rd = Path(e["run_dir"])
+        cfg_path = rd / "config_log.yaml"
+        cfg = yaml.safe_load(cfg_path.read_text()) if cfg_path.exists() else {}
+        paths = yaml.safe_load((rd / "run_paths.yaml").read_text()) if (rd / "run_paths.yaml").exists() else {}
+        ck = Path(paths["log_dir"]) / "checkpoints" if paths.get("log_dir") else rd / "files" / "checkpoints"
+        cks = sorted(ck.glob("epoch=*.ckpt")) if ck.is_dir() else []
+        epochs = [int(c.stem.split("=")[1]) for c in cks if c.stem.split("=")[1].isdigit()]
+        lik = (((cfg.get("loss") or {}).get("args") or {}).get("count_likelihood") or {})
+        row = dict(
+            name=e["name"], dataset_id=ref(con, "datasets", e.get("dataset")), run_dir=str(rd),
+            config=e.get("config"), integrator=(cfg.get("integrator") or {}).get("name"),
+            profile=((cfg.get("surrogates") or {}).get("qp") or {}).get("name"),
+            loss=(cfg.get("loss") or {}).get("name"),
+            likelihood=lik.get("name", "poisson") if isinstance(lik, dict) else str(lik),
+            last_epoch=max(epochs) if epochs else None, n_checkpoints=len(epochs),
+            checkpoint_dir=str(ck), predictions_dir=paths.get("predictions_dir"), note=e.get("note"),
+            ingested_at=now)
+        rid = upsert(con, "training_runs", row)
+        n = 0
+        roots = []
+        if paths.get("predictions_dir"):
+            pd = Path(paths["predictions_dir"])
+            roots += [(pd, "posterior"), (pd / "rb", "rb")]
+        roots += [(Path(sc["root"]), sc.get("export", "posterior")) for sc in e.get("scorings", [])]
+        for root, export in roots:
+            if root.is_dir():
+                n += ingest_scoring(con, rid, root, export, now)
+        print(f"  {e['name']}: {row['integrator']} / {row['profile']}, last epoch {row['last_epoch']}, "
+              f"{n} scored checkpoints")
+    con.commit()
+
+
 def show(con, sql: str) -> None:
     cur = con.execute(sql)
     cols = [c[0] for c in cur.description]
@@ -198,6 +344,8 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="upsert the registry and every manifest it names")
     b.add_argument("--registry", default=str(ROOT / "docs" / "datasets.yaml"))
+    b.add_argument("--runs", default=str(ROOT / "docs" / "runs.yaml"),
+                   help="registry of training runs; skipped if absent")
     q = sub.add_parser("query", help="run one SQL statement and print the result")
     q.add_argument("sql")
     sub.add_parser("schema", help="print the schema")
@@ -205,6 +353,7 @@ def main() -> None:
     con = connect(a.db)
     if a.cmd == "build":
         build(con, Path(a.registry))
+        build_runs(con, Path(a.runs))
         show(con, "SELECT dataset, kind, mode, n_reflections, box, integer_valued, integration_run, noise_tool, "
                   "gain, sim_run FROM lineage ORDER BY kind DESC, dataset")
     elif a.cmd == "query":

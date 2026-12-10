@@ -1,0 +1,130 @@
+# Registry of training runs, the hand-entered input to `scripts/datasets_db.py build`.
+# One entry per run directory (the one holding config_log.yaml). Only what no file records goes here:
+# the dataset the run trained on, the repo config it came from, and any scoring directory outside the
+# run's own predictions_dir. Integrator, profile, loss, checkpoints and every scored checkpoint's
+# R-work, R-free and anomalous peaks are read from the files at build time.
+#
+# A mono run's scorings are found by itself: predictions_dir/epoch_*/dials (export posterior) and
+# predictions_dir/rb/epoch_*/dials (export rb). List `scorings` only for directories elsewhere, each
+# a root holding epoch_* subdirectories.
+#
+# Edit, commit, pull on the cluster, rebuild; never edit the database by hand.
+
+runs:
+  # ---- hewl_9b7c, first 720 frames: {svae_bg, hierarchical, svae_collapsed_qp} x {learned basis, 3-D streak}
+  - name: hewl9b7c_streak_pose_3d_stable_f720
+    dataset: hewl_9b7c_f720
+    config: configs/mono/hewl9b7c_streak_pose_3d_stable_f720.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/integrator_runs/hewl9b7c_streak_pose_3d_stable_f720
+    note: arm A, svae gate responsibility
+  - name: hewl9b7c_streak_pose_3d_stable_bg_f720
+    dataset: hewl_9b7c_f720
+    config: configs/mono/hewl9b7c_streak_pose_3d_stable_bg_f720.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/integrator_runs/hewl9b7c_streak_pose_3d_stable_bg_f720
+    note: arm B
+  - name: hewl9b7c_streak_pose_3d_strong_f720
+    dataset: hewl_9b7c_f720
+    config: configs/mono/hewl9b7c_streak_pose_3d_strong_f720.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/integrator_runs/hewl9b7c_streak_pose_3d_strong_f720
+    note: arm C
+  - name: hewl9b7c_streak_pose_3d_parametric_f720
+    dataset: hewl_9b7c_f720
+    config: configs/mono/hewl9b7c_streak_pose_3d_parametric_f720.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/integrator_runs/hewl9b7c_streak_pose_3d_parametric_f720
+    note: arm D
+  - name: hewl9b7c_svae_bg_f720
+    dataset: hewl_9b7c_f720
+    config: configs/mono/hewl9b7c_svae_bg_f720.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/integrator_runs/hewl9b7c_svae_bg_f720
+  - name: hewl9b7c_mono_expmean_lp_f720
+    dataset: hewl_9b7c_f720
+    config: configs/mono/hewl9b7c_mono_expmean_lp_f720.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/integrator_runs/hewl9b7c_mono_expmean_lp_f720
+  - name: hewl9b7c_mono_expmean_lp_sp3d_f720
+    dataset: hewl_9b7c_f720
+    config: configs/mono/hewl9b7c_mono_expmean_lp_sp3d_f720.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/integrator_runs/hewl9b7c_mono_expmean_lp_sp3d_f720
+  - name: hewl9b7c_svae_collapsed_qp_f720
+    dataset: hewl_9b7c_f720
+    config: configs/mono/hewl9b7c_svae_collapsed_qp_f720.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/integrator_runs/hewl9b7c_svae_collapsed_qp_f720
+  - name: hewl9b7c_svae_collapsed_qp_sp3d_f720
+    dataset: hewl_9b7c_f720
+    config: configs/mono/hewl9b7c_svae_collapsed_qp_sp3d_f720.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/integrator_runs/hewl9b7c_svae_collapsed_qp_sp3d_f720
+
+  # ---- hewl_9b7c, all frames: gate-construction arms
+  - name: gate_arch/hewl9b7c_svae
+    dataset: hewl_9b7c_scaling
+    config: configs/gate_arch/hewl9b7c_svae.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/hewl9b7c_svae
+  - name: gate_arch/hewl9b7c_svae_bg
+    dataset: hewl_9b7c_scaling
+    config: configs/gate_arch/hewl9b7c_svae_bg.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/hewl9b7c_svae_bg
+  - name: gate_arch/hewl9b7c_svae_calib
+    dataset: hewl_9b7c_scaling
+    config: configs/gate_arch/hewl9b7c_svae_calib.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/hewl9b7c_svae_calib
+  - name: gate_arch/hewl9b7c_svae_conjugate
+    dataset: hewl_9b7c_scaling
+    config: configs/gate_arch/hewl9b7c_svae_conjugate.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/hewl9b7c_svae_conjugate
+
+  # ---- hewl_1118 (Laue): streak profiles, scored through careless config 4 with pinned R-free flags
+  - name: hewl1118_kmix_base
+    dataset: hewl_1118
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/hewl1118_runs/hewl1118_kmix_base
+    note: T0, streak_kmix
+    scorings:
+      - {root: /n/netscratch/hekstra_lab/Lab/laldama/hewl1118_runs/rb/hewl1118_kmix_base, export: rb}
+      - {root: /n/netscratch/hekstra_lab/Lab/laldama/hewl1118_runs/posterior/hewl1118_kmix_base, export: posterior}
+  - name: hewl1118_kmix_h128_grid05
+    dataset: hewl_1118
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/hewl1118_runs/hewl1118_kmix_h128_grid05
+    note: P2, streak_kmix
+    scorings:
+      - {root: /n/netscratch/hekstra_lab/Lab/laldama/hewl1118_runs/rb/hewl1118_kmix_h128_grid05, export: rb}
+      - {root: /n/netscratch/hekstra_lab/Lab/laldama/hewl1118_runs/posterior/hewl1118_kmix_h128_grid05, export: posterior}
+  - name: hewl1118_kmixv2_post
+    dataset: hewl_1118
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/hewl1118_runs/hewl1118_kmixv2_post
+    note: B1, streak_kmix_v2
+    scorings:
+      - {root: /n/netscratch/hekstra_lab/Lab/laldama/hewl1118_runs/rb/hewl1118_kmixv2_post, export: rb}
+      - {root: /n/netscratch/hekstra_lab/Lab/laldama/hewl1118_runs/posterior/hewl1118_kmixv2_post, export: posterior}
+  - name: hewl1118_streak_pose
+    dataset: hewl_1118
+    config: configs/poly/hewl1118_streak_pose.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/hewl1118_runs/hewl1118_streak_pose
+    scorings:
+      - {root: /n/netscratch/hekstra_lab/Lab/laldama/hewl1118_runs/rb/hewl1118_streak_pose, export: rb}
+
+  # ---- hewl_1118: gate-construction arms (learned basis). Not a one-variable comparison with the
+  # streak arms above: these also differ in input transform and decoder weight decay (docs/TODO.md).
+  - name: gate_arch/hewl1118_svae
+    dataset: hewl_1118
+    config: configs/gate_arch/hewl1118_svae.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/hewl1118_svae
+    scorings:
+      - {root: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/rb_fix_preds/hewl1118_svae, export: rb}
+  - name: gate_arch/hewl1118_svae_bg
+    dataset: hewl_1118
+    config: configs/gate_arch/hewl1118_svae_bg.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/hewl1118_svae_bg
+    scorings:
+      - {root: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/rb_fix_preds/hewl1118_svae_bg, export: rb}
+  - name: gate_arch/hewl1118_svae_calib
+    dataset: hewl_1118
+    config: configs/gate_arch/hewl1118_svae_calib.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/hewl1118_svae_calib
+  - name: gate_arch/hewl1118_svae_conjugate
+    dataset: hewl_1118
+    config: configs/gate_arch/hewl1118_svae_conjugate.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/hewl1118_svae_conjugate
+    scorings:
+      - {root: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/rb_fix_preds/hewl1118_svae_conjugate, export: rb}
+  - name: gate_arch/hewl1118_svae_collapsed_qp
+    dataset: hewl_1118
+    config: configs/gate_arch/hewl1118_svae_collapsed_qp.yaml
+    run_dir: /n/netscratch/hekstra_lab/Lab/laldama/gate_arch/hewl1118_svae_collapsed_qp
