@@ -337,6 +337,17 @@ class IntegratorCfg:
     collapsed_regrid: int = 2
     """`svae_collapsed_qp` only: passes re-centring the grid where posterior
     mass reaches an end cell away from I = 0. `svae_collapsed` does not read it."""
+    collapsed_count_scale: float = 1.0
+    """`svae_collapsed_qp` only: stored units per effective photon, `g` in
+    c' = (c - collapsed_count_offset) / g, the counts the collapsed Poisson
+    integral sees. Set it to the background's variance-for-a-sum over its mean
+    (`scripts/detector_noise_model.py`, "variance for a SUM"), so that c' has
+    var/mean 1 for a sum; 1.0 with offset 0 leaves the counts unchanged. The
+    priors are rescaled to match and q(I), q(b) are reported in stored units."""
+    collapsed_count_offset: float = 0.0
+    """`svae_collapsed_qp` only: pedestal subtracted before dividing by
+    `collapsed_count_scale`. Not identifiable from background alone; leave 0
+    unless it is known from the detector."""
     profile_coord_channels: bool = False
     """Give the profile encoder two extra channels holding each pixel's offset
     in the beam-centred radial/tangential frame. A conv encoder is translation

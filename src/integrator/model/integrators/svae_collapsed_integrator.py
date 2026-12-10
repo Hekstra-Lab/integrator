@@ -181,6 +181,30 @@ class SVAECollapsedQPIntegrator(SVAECollapsedIntegrator):
         self.grid = int(getattr(cfg, "collapsed_grid", 64))
         self.start = str(getattr(cfg, "collapsed_start", "poisson"))
         self.regrid = int(getattr(cfg, "collapsed_regrid", 2))
+        self.count_scale = float(getattr(cfg, "collapsed_count_scale", 1.0))
+        self.count_offset = float(getattr(cfg, "collapsed_count_offset", 0.0))
+        if self.count_scale <= 0:
+            raise ValueError(f"collapsed_count_scale must be positive, got {self.count_scale}")
+
+    @property
+    def _transformed(self) -> bool:
+        return self.count_scale != 1.0 or self.count_offset != 0.0
+
+    def _photon_priors(self, a_I, r_I, a_b, r_b):
+        """Gamma priors on stored I and b, carried to effective photons.
+
+        I' = I / g is Gamma(a, r g) exactly. b' = (b - c0) / g is a shifted
+        Gamma, so it is moment-matched: mean (m - c0) / g, floored at 5% of
+        m / g, and variance v / g^2.
+        """
+        g, c0 = self.count_scale, self.count_offset
+        r_I = r_I * g
+        if c0 == 0.0:
+            return a_I, r_I, a_b, r_b * g
+        m, v = a_b / r_b, a_b / r_b**2
+        m2 = torch.clamp((m - c0) / g, min=0.05 * m / g)
+        v2 = v / g**2
+        return a_I, r_I, m2**2 / v2, m2 / v2
 
     def _bound(self, counts, shoebox, mask, metadata):
         from integrator.model.integrators.svae_integrator import _sample_profile
@@ -200,6 +224,9 @@ class SVAECollapsedQPIntegrator(SVAECollapsedIntegrator):
         a_b, r_b = self._background_prior(metadata, dev)
         c = counts.reshape(b, -1)
         m = mask.reshape(b, -1).to(c.dtype)
+        if self._transformed:
+            c = torch.clamp((c - self.count_offset) / self.count_scale, min=0)
+            a_I, r_I, a_b, r_b = self._photon_priors(a_I, r_I, a_b, r_b)
         log_z, posts, profiles = [], [], []
         for s in range(min(self.n_eta, zp.shape[1])):
             p = zp[:, s]
@@ -221,6 +248,10 @@ class SVAECollapsedQPIntegrator(SVAECollapsedIntegrator):
             # law of total variance over the profile draws
             i_mean, i_var = mI.mean(0), vI.mean(0) + mI.var(0, unbiased=False)
             b_mean, b_var = mb.mean(0), vb.mean(0) + mb.var(0, unbiased=False)
+            if self._transformed:  # effective photons back to stored units
+                g = self.count_scale
+                i_mean, i_var = i_mean * g, i_var * g**2
+                b_mean, b_var = b_mean * g + self.count_offset, b_var * g**2
             f = profiles[0].dtype
             qi = torch.distributions.Gamma((i_mean**2 / i_var).to(f), (i_mean / i_var).to(f))
             qbg = torch.distributions.Gamma((b_mean**2 / b_var).to(f), (b_mean / b_var).to(f))

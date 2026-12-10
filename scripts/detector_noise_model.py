@@ -68,7 +68,27 @@ def parse_args():
     p.add_argument("--max-refl", type=int, default=0,
                    help="stop after this many reflections (0 = all)")
     p.add_argument("--bins", type=int, default=14)
+    p.add_argument("--depth", type=int, default=1,
+                   help="frames per shoebox; each frame is treated as one 2-D "
+                        "shoebox (3 for the 21x21x3 mono boxes)")
+    p.add_argument("--block-stat", choices=("median", "mean"), default="median",
+                   help="statistic over shoeboxes of the block-sum variances. "
+                        "The median of a variance from few blocks is biased "
+                        "low (8 blocks at b=6: median/mean of chi2_7 is 0.91), "
+                        "so `mean` is the unbiased one; median kept as default")
     return p.parse_args()
+
+
+def _load(data_dir: Path, max_refl: int, depth: int):
+    """counts, masks memory maps, the number of shoeboxes to read, and pixels per frame."""
+    counts = np.load(data_dir / "counts.npy", mmap_mode="r")
+    masks = np.load(data_dir / "masks.npy", mmap_mode="r")
+    n_refl, npx = counts.shape[0], int(np.prod(counts.shape[1:]))
+    if max_refl:
+        n_refl = min(n_refl, max_refl)
+    if npx % depth:
+        raise SystemExit(f"{npx} pixels do not divide into {depth} frames")
+    return counts, masks, n_refl, npx // depth
 
 
 def ring_mask(npx: int, depth: int) -> np.ndarray:
@@ -84,13 +104,9 @@ def ring_mask(npx: int, depth: int) -> np.ndarray:
     return sel
 
 
-def pairs(data_dir: Path, ring: int, chunk: int, max_refl: int):
-    """(mean, variance, n) over the background ring of every shoebox."""
-    counts = np.load(data_dir / "counts.npy", mmap_mode="r")
-    masks = np.load(data_dir / "masks.npy", mmap_mode="r")
-    n_refl, npx = counts.shape[0], int(np.prod(counts.shape[1:]))
-    if max_refl:
-        n_refl = min(n_refl, max_refl)
+def pairs(data_dir: Path, ring: int, chunk: int, max_refl: int, depth: int = 1):
+    """(mean, variance, n) over the background ring of every shoebox frame."""
+    counts, masks, n_refl, npx = _load(data_dir, max_refl, depth)
     sel = ring_mask(npx, ring)
     print(f"  {n_refl:,} reflections, {npx} pixels, "
           f"{int(sel.sum())} in the outer {ring} rings")
@@ -98,8 +114,8 @@ def pairs(data_dir: Path, ring: int, chunk: int, max_refl: int):
     mu, va, nn = [], [], []
     for start in range(0, n_refl, chunk):
         stop = min(start + chunk, n_refl)
-        c = np.asarray(counts[start:stop]).reshape(stop - start, npx)
-        m = np.asarray(masks[start:stop]).reshape(stop - start, npx) > 0
+        c = np.asarray(counts[start:stop]).reshape(-1, npx)
+        m = np.asarray(masks[start:stop]).reshape(-1, npx) > 0
         use = m & sel
         n = use.sum(1)
         ok = n >= 20
@@ -119,7 +135,7 @@ def pairs(data_dir: Path, ring: int, chunk: int, max_refl: int):
 
 
 def autocorr(data_dir: Path, chunk: int, max_refl: int, lag: int = 4,
-             weak_frac: float = 0.4):
+             weak_frac: float = 0.4, depth: int = 1):
     """The 2D autocorrelation of background pixels, lag by lag.
 
     `sum over lags of rho` is `1 / sum(k^2)`, the factor by which the
@@ -140,11 +156,7 @@ def autocorr(data_dir: Path, chunk: int, max_refl: int, lag: int = 4,
     Only the weakest `weak_frac` of shoeboxes are used, where the whole
     box is background, so no spot enters any lag.
     """
-    counts = np.load(data_dir / "counts.npy", mmap_mode="r")
-    masks = np.load(data_dir / "masks.npy", mmap_mode="r")
-    n_refl, npx = counts.shape[0], int(np.prod(counts.shape[1:]))
-    if max_refl:
-        n_refl = min(n_refl, max_refl)
+    counts, masks, n_refl, npx = _load(data_dir, max_refl, depth)
     side = int(round(npx ** 0.5))
     rng = np.random.default_rng(0)
     acc = {}
@@ -188,7 +200,7 @@ def autocorr(data_dir: Path, chunk: int, max_refl: int, lag: int = 4,
 
 
 def block_ratio(data_dir: Path, chunk: int, max_refl: int,
-                sizes=(1, 2, 3, 6)):
+                sizes=(1, 2, 3, 6), depth: int = 1, stat: str = "median"):
     """Variance of b x b block sums per pixel, over background strips.
 
     The single-pixel variance is NOT the per-pixel variance to use for a
@@ -214,11 +226,7 @@ def block_ratio(data_dir: Path, chunk: int, max_refl: int,
     The strips are the top and bottom six rows, full width, which clear
     the central spot.
     """
-    counts = np.load(data_dir / "counts.npy", mmap_mode="r")
-    masks = np.load(data_dir / "masks.npy", mmap_mode="r")
-    n_refl, npx = counts.shape[0], int(np.prod(counts.shape[1:]))
-    if max_refl:
-        n_refl = min(n_refl, max_refl)
+    counts, masks, n_refl, npx = _load(data_dir, max_refl, depth)
     side = int(round(npx ** 0.5))
     rows = np.r_[0:6, side - 6:side]
     acc = {b: [] for b in sizes}
@@ -249,7 +257,7 @@ def block_ratio(data_dir: Path, chunk: int, max_refl: int,
     out = {}
     for b in sizes:
         a = np.concatenate(acc[b])
-        out[b] = float(np.nanmedian(a))
+        out[b] = float(np.nanmedian(a) if stat == "median" else np.nanmean(a))
     return out, float(np.median(np.concatenate(means)))
 
 
@@ -287,7 +295,7 @@ def fit(mu, va, nn, n_bins: int):
 
 def main() -> int:
     a = parse_args()
-    mu, va, nn = pairs(a.data_dir, a.ring, a.chunk, a.max_refl)
+    mu, va, nn = pairs(a.data_dir, a.ring, a.chunk, a.max_refl, a.depth)
     g, c, rows = fit(mu, va, nn, a.bins)
 
     print(f"\n  {'background mean':>16}{'variance':>11}{'var/mean':>10}"
@@ -305,7 +313,9 @@ def main() -> int:
     print(f"\n  background mean spans {np.percentile(mu, 1):.2f} to "
           f"{np.percentile(mu, 99):.2f} over {mu.size:,} shoeboxes")
 
-    blocks, mean_px = block_ratio(a.data_dir, a.chunk, a.max_refl)
+    blocks, mean_px = block_ratio(a.data_dir, a.chunk, a.max_refl,
+                                  depth=a.depth, stat=a.block_stat)
+    print(f"\n  block statistic over shoeboxes: {a.block_stat}")
     base = blocks[1]
     print(f"\n  {'block':>7}{'Var(S)/b^2':>13}{'ratio to 1x1':>14}")
     for b, v in blocks.items():
@@ -319,7 +329,7 @@ def main() -> int:
     print(f"  variance per PIXEL {base / mean_px:.4f} * rate   "
           f"<- the marginal one, NOT for a sum")
 
-    rho, ctrl, kept = autocorr(a.data_dir, a.chunk, a.max_refl)
+    rho, ctrl, kept = autocorr(a.data_dir, a.chunk, a.max_refl, depth=a.depth)
     s_data = sum(rho.values())
     s_ctrl = sum(ctrl.values())
     print(f"\n  autocorrelation over {kept:,} weak shoeboxes")

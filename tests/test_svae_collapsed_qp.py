@@ -103,3 +103,71 @@ def test_defaults_of_collapsed_are_unchanged_by_the_new_options():
     q1 = collapsed(c, m, p, *pri, start="lsq", regrid=0)
     torch.testing.assert_close(q0.log_z, q1.log_z, rtol=0, atol=0)
     torch.testing.assert_close(q0.w, q1.w, rtol=0, atol=0)
+
+
+def _model_with(rel, **args):
+    yaml = pytest.importorskip("yaml")
+    cfg = yaml.safe_load((ROOT / rel).read_text())
+    geom = dict(data_dim="3d", d=3, h=21, w=21) if rel in MONO else dict(data_dim="2d", d=1, h=25, w=25)
+    for k, v in {**geom, **args}.items():
+        cfg["integrator"]["args"][k] = v
+    cfg["integrator"]["args"]["predict_keys"] = ["qi_mean", "qi_var", "qbg_mean", "qbg_var"]
+    torch.manual_seed(0)
+    return construct_integrator(cfg)
+
+
+@pytest.mark.parametrize("rel", LAUE)
+def test_count_scale_one_and_offset_zero_is_the_untransformed_model(rel):
+    batch = _batch(rel)
+    outs = []
+    for m in (_model(rel), _model_with(rel, collapsed_count_scale=1.0, collapsed_count_offset=0.0)):
+        m.eval()
+        assert not m._transformed
+        torch.manual_seed(3)
+        with torch.inference_mode():
+            outs.append(m._bound(*batch)[0])
+    assert torch.equal(outs[0], outs[1])
+
+
+def test_photon_priors_carry_the_stored_unit_moments():
+    m = _model_with(LAUE[0], collapsed_count_scale=0.6, collapsed_count_offset=4.0)
+    a_I, r_I = torch.tensor([2.0]), torch.tensor([0.01])
+    a_b, r_b = torch.tensor([50.0]), torch.tensor([5.0])  # b: mean 10, var 2
+    a1, r1, a2, r2 = m._photon_priors(a_I, r_I, a_b, r_b)
+    assert torch.allclose(a1 / r1, (a_I / r_I) / 0.6)
+    assert torch.allclose(a1 / r1**2, (a_I / r_I**2) / 0.36)
+    assert torch.allclose(a2 / r2, torch.tensor([(10.0 - 4.0) / 0.6]))
+    assert torch.allclose(a2 / r2**2, torch.tensor([2.0 / 0.36]))
+
+
+@pytest.mark.parametrize("rel", MONO + LAUE)
+def test_count_scale_trains_and_reports_a_posterior_in_stored_units(rel):
+    m = _model_with(rel, collapsed_count_scale=0.6).train()
+    out = m._step(_batch(rel), step="train")
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    m.eval()
+    with torch.inference_mode():
+        pr = m.predict_step(_batch(rel), 0)
+    for k in ("qi_mean", "qi_var", "qbg_mean", "qbg_var"):
+        assert torch.isfinite(pr[k]).all() and (pr[k] > 0).all(), k
+
+
+def test_count_scale_matches_the_exact_posterior_of_the_scaled_counts():
+    """Stored counts c = g N, N Poisson: with scale g the posterior on I is g times the one on N."""
+    torch.manual_seed(5)
+    g, P = 0.6, 49
+    p = torch.softmax(torch.randn(1, P, dtype=torch.float64), -1)
+    N = torch.poisson(80.0 * p + 3.0)
+    m = torch.ones_like(N)
+    a_I, r_I = torch.tensor([1.5], dtype=torch.float64), torch.tensor([0.02], dtype=torch.float64)
+    a_b, r_b = torch.tensor([9.0], dtype=torch.float64), torch.tensor([3.0], dtype=torch.float64)
+    _, q_photons = collapsed_log_z(N, m, p, a_I, r_I, a_b, r_b, grid=128, start="poisson", regrid=2)
+    mdl = _model_with(LAUE[0], collapsed_count_scale=g)
+    c = g * N
+    c2 = torch.clamp((c - mdl.count_offset) / mdl.count_scale, min=0)
+    # stored-unit priors whose photon-unit images are the priors above
+    a1, r1, a2, r2 = mdl._photon_priors(a_I, r_I / g, a_b, r_b / g)
+    assert torch.allclose(c2, N) and torch.allclose(r1, r_I) and torch.allclose(r2, r_b)
+    _, q = collapsed_log_z(c2, m, p, a1, r1, a2, r2, grid=128, start="poisson", regrid=2)
+    assert torch.allclose(q.mean_var_I()[0], q_photons.mean_var_I()[0])
