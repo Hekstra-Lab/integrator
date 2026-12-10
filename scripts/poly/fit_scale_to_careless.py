@@ -83,6 +83,19 @@ For the FIRST fitted variant, --write-scale writes its scale on every matched ob
 which `anomalous_eda.py obs --extra-scale` merges our J with, and --save-state writes its state as a checkpoint
 whose keys are `scale_fn.*`, which `init_from_checkpoint` loads into a run of the same config before training.
 
+`--target J` fits the scale to our J instead of to careless's Scale, with careless's objective and none of the
+pixel likelihood: per step, with sigma_i^2 = v_stat_i scale_i^2 (the variance of J_i; plus (0.1 J_i)^2 with
+--weight merge) and the Friedel-separate merged intensity profiled out by weighted least squares,
+
+    I_h = sum_{i in h} s_i J_i / sigma_i^2 / sum_{i in h} s_i^2 / sigma_i^2      (held fixed in the gradient),
+    loss = mean_i (nu + 1) / 2 log(1 + z_i^2 / nu) + 1e-3 (mean_i log s_i)^2,
+    z_i = (J_i - s_i I_h) / sigma_i,   nu = --studentt-dof (64),
+
+with s_i divided by its geometric mean inside the likelihood, so the likelihood is exactly invariant to the
+overall level, and the second term holding that level near 1.
+
+The fitted scale is still scored against careless's log Scale in the output table.
+
 Usage (cluster, integrator-cuda-dev, one GPU):
 
     python scripts/poly/fit_scale_to_careless.py --run <run_dir> --matched matched.csv \\
@@ -512,6 +525,9 @@ def main() -> None:
                     help="merge: w_i = 1 / (v_stat_i + (0.1 max(y_i, 0))^2), as the rb merge weights")
     ap.add_argument("--pe-frequencies", type=int, default=None,
                     help="override the run's scale_laue_pe_frequencies for the fitted variants")
+    ap.add_argument("--target", choices=["careless", "J"], default="careless",
+                    help="J: fit the scale to our J itself, careless's way (Student-t on J_i - s_i I_h, I_h profiled)")
+    ap.add_argument("--studentt-dof", type=float, default=64.0, help="with --target J; careless config4 uses 64")
     ap.add_argument("--score-scale", nargs="+", default=[], metavar="LABEL=CSV",
                     help="also score these per-observation scales (refl_ids, scale_fit) without fitting")
     ap.add_argument("--long-lambda", action="store_true",
@@ -556,6 +572,16 @@ def main() -> None:
     else:
         w_merge, fr = None, None
     w = w_merge if args.weight == "merge" else None
+    if args.target == "J":
+        if args.group != "asu" or not has_friedel:
+            raise ValueError("--target J profiles I_h per asu_id (careless --anomalous) and needs J, v_stat, scale, y")
+        J_np = m["J"].to_numpy().astype(np.float64)
+        varJ = m["v_stat"].to_numpy() * m["scale"].to_numpy() ** 2
+        if args.weight == "merge":
+            varJ = varJ + (0.1 * np.maximum(J_np, 0.0)) ** 2
+        J_t = torch.as_tensor(J_np, dtype=torch.float32, device=dev)
+        varJ_t = torch.as_tensor(varJ, dtype=torch.float32, device=dev)
+        w = None
     splits = (("train", train), ("test", test), ("all", torch.ones_like(train)))
 
     rows = []
@@ -595,8 +621,32 @@ def main() -> None:
         ct = [c[train] for c in cols]
         tt, gt = t[train], g[train]
         wt = None if w is None else w[train] / w[train].mean()
+        if args.target == "J":
+            Jt = J_t[train]
+            ivar = 1.0 / varJ_t[train]
+            sig = varJ_t[train].sqrt()
+            nu = args.studentt_dof
         for step in range(args.steps):
             opt.zero_grad()
+            if args.target == "J":
+                s_raw = sf(*ct)
+                log_level = torch.log(s_raw.clamp_min(1e-30)).mean()
+                # the likelihood sees s / geometric mean, so it is exactly level-invariant (I_h absorbs the level)
+                s_ = s_raw * torch.exp(-log_level)
+                with torch.no_grad():
+                    ih = (torch.zeros(n_g, device=dev, dtype=s_.dtype).index_add_(0, gt, ivar * s_ * Jt)
+                          / torch.zeros(n_g, device=dev, dtype=s_.dtype).index_add_(0, gt, ivar * s_ * s_).clamp_min(1e-30))
+                z = (Jt - s_ * ih[gt]) / sig
+                nll = (0.5 * (nu + 1) * torch.log1p(z * z / nu)).mean()
+                # and the network's own level is held near 0 so it cannot drift to the clamp
+                loss = nll + 1e-3 * log_level.pow(2)
+                loss.backward()
+                opt.step()
+                sched.step()
+                if step % 500 == 0 or step == args.steps - 1:
+                    print(f"{v} step {step} student-t nll {float(nll):.5f} rms z {float(z.detach().pow(2).mean().sqrt()):.4f}",
+                          flush=True)
+                continue
             f = torch.log(sf(*ct).clamp_min(1e-30))
             r2 = within(f - tt, gt, n_g, wt).pow(2)
             loss = r2.mean() if wt is None else (wt * r2).mean()
