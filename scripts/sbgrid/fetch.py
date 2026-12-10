@@ -146,7 +146,12 @@ def main():
         return 0
 
     dest.mkdir(parents=True, exist_ok=True)
-    cmd = ["rsync", "-av", "--partial", "--info=progress2"]
+    # -rl, not -a: -a implies -t, which keeps each file's collection-date mtime
+    # (2016 for PDZ2), and netscratch's age-based purge then deletes a fresh
+    # download within days. That deleted every SBGrid image twice (Sep 14 and
+    # Dec 9 2026). Without -t, rsync's quick check would see every mtime differ
+    # and re-transfer on resume, so the check is by size alone.
+    cmd = ["rsync", "-rlv", "--size-only", "--partial", "--info=progress2"]
     if args.max_files:
         # take the first N images by name, plus every non-image file
         images = sorted(
