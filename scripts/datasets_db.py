@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS scorings (
 CREATE TABLE IF NOT EXISTS peaks (
   scoring_id INTEGER NOT NULL REFERENCES scorings(id) ON DELETE CASCADE, site TEXT NOT NULL, peakz REAL,
   PRIMARY KEY (scoring_id, site));
+CREATE TABLE IF NOT EXISTS dataset_references (
+  dataset_id INTEGER NOT NULL REFERENCES datasets(id) ON DELETE CASCADE, as_name TEXT NOT NULL,
+  ref_dir TEXT NOT NULL, src TEXT NOT NULL, what TEXT, bytes INTEGER, copied_at TEXT,
+  PRIMARY KEY (dataset_id, as_name));
 CREATE VIEW IF NOT EXISTS results AS
   SELECT r.name AS run, d.name AS dataset, r.integrator, r.profile, s.epoch, s.export, s.chain,
          s.r_work, s.r_free,
@@ -373,6 +377,69 @@ def report(con, out: Path) -> None:
     print(f"wrote {out}")
 
 
+def ref_dir_of(e: dict) -> Path:
+    """Where a dataset's reference results live: `reference_dir`, else `<path>/reference`."""
+    return Path(e.get("reference_dir") or Path(e["path"]) / "reference")
+
+
+def copy_references(con, registry: Path, names: list[str], dry_run: bool) -> None:
+    """Copy each dataset's registered reference results into its reference directory.
+
+    A registry entry's `reference:` is a list of {as, src, what}: `src` a path or a
+    list of paths (globs allowed), copied with `rsync -a` into `<ref_dir>/<as>/`.
+    Datasets sharing a `reference_dir` (one laue-dials run, several shoebox cuts)
+    copy once; each dataset directory that exists gets a `reference` link to it.
+    `<ref_dir>/README.md` records what each subdirectory is and where it came from.
+    Copying, never moving: the sources are left as they are.
+    """
+    import glob
+    reg = yaml.safe_load(registry.read_text())
+    now = dt.datetime.now().isoformat(timespec="seconds")
+    done: dict[str, list] = {}
+    for e in reg.get("datasets", []):
+        if names and e["name"] not in names:
+            continue
+        rd = ref_dir_of(e)
+        items = e.get("reference") or []
+        if not items and str(rd) not in done:
+            continue
+        if str(rd) not in done:
+            done[str(rd)] = []
+            for it in items:
+                srcs = it["src"] if isinstance(it["src"], list) else [it["src"]]
+                paths = sorted({q for s in srcs for q in (glob.glob(s) or [s])})
+                missing = [q for q in paths if not Path(q).exists()]
+                dest = rd / it["as"]
+                print(f"  {e['name']}: {it['as']} <- {', '.join(paths)}" + (f"  MISSING {missing}" if missing else ""))
+                present = [q for q in paths if Path(q).exists()]
+                if present and not dry_run:
+                    dest.mkdir(parents=True, exist_ok=True)
+                    srcs_rsync = [q.rstrip("/") + ("/" if len(present) == 1 and Path(q).is_dir() else "") for q in present]
+                    subprocess.run(["rsync", "-a", *srcs_rsync, str(dest) + "/"], check=True)
+                nbytes = sum(f.stat().st_size for f in dest.rglob("*") if f.is_file()) if dest.exists() else None
+                done[str(rd)].append((it["as"], "; ".join(paths), it.get("what"), nbytes, "; ".join(missing)))
+            if not dry_run and done[str(rd)]:
+                L = ["# Reference results", "",
+                     "Written by `scripts/datasets_db.py reference` from `docs/datasets.yaml`; copies, the sources were left in place.", "",
+                     "| subdirectory | what it is | copied from | size |", "|---|---|---|---|"]
+                for a, src, what, nb, miss in done[str(rd)]:
+                    size = f"{nb / 1e9:.2f} GB" if nb else ("missing at the source" if miss else "")
+                    L.append(f"| `{a}/` | {what or ''} | `{src}` | {size} |")
+                L += ["", f"Copied {now}."]
+                (rd / "README.md").write_text("\n".join(L) + "\n")
+        if dry_run:
+            continue
+        p = Path(e["path"])
+        if p.is_dir() and rd != p / "reference" and not (p / "reference").exists():
+            (p / "reference").symlink_to(rd)
+        did = con.execute("SELECT id FROM datasets WHERE name = ?", (e["name"],)).fetchone()
+        if did:
+            con.execute("DELETE FROM dataset_references WHERE dataset_id = ?", (did[0],))
+            con.executemany("INSERT INTO dataset_references VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            [(did[0], a, str(rd), src, what, nb, now) for a, src, what, nb, _ in done[str(rd)]])
+    con.commit()
+
+
 def readme(con, out: Path) -> None:
     """Write the README of a data directory: every registered dataset, where it is, what it is, how it was cut."""
     rows = con.execute("""SELECT d.name, d.path, d.kind, d.mode, d.status, d.n_reflections,
@@ -407,6 +474,16 @@ def readme(con, out: Path) -> None:
         if r[13]:
             L.append(f"note: {r[13]}")
         L.append("")
+    refs = con.execute("""SELECT d.name, r.ref_dir, GROUP_CONCAT(r.as_name, ', ') FROM dataset_references r
+                              JOIN datasets d ON r.dataset_id = d.id GROUP BY d.name ORDER BY d.name""").fetchall()
+    if refs:
+        L += ["## Reference results", "",
+              "Each dataset's reference processing (the established software's integration, merge and refinement,",
+              "and for simulations the ground truth), copied by `scripts/datasets_db.py reference`.",
+              "A `reference/README.md` in each says what every subdirectory is and where it was copied from.", "",
+              "| dataset | reference directory | contents |", "|---|---|---|"]
+        L += [f"| {a} | `{where(b)}` | {c} |" for a, b, c in refs]
+        L.append("")
     if gone:
         L += ["## Registered but not present", "",
               "| dataset | recorded location | status | note |", "|---|---|---|---|"]
@@ -439,6 +516,10 @@ def main() -> None:
     sub.add_parser("schema", help="print the schema")
     rp = sub.add_parser("report", help="write the results tables as markdown")
     rp.add_argument("--out", default=str(ROOT / "docs" / "results.md"))
+    rf = sub.add_parser("reference", help="copy each dataset's reference results into its reference directory")
+    rf.add_argument("--registry", default=str(ROOT / "docs" / "datasets.yaml"))
+    rf.add_argument("--name", action="append", default=[], help="only this dataset (repeatable)")
+    rf.add_argument("--dry-run", action="store_true")
     rd = sub.add_parser("readme", help="write the README of the shoebox data directory")
     rd.add_argument("--out", default="/n/holylabs/hekstra_lab/Users/laldama/data/README.md")
     a = ap.parse_args()
@@ -452,6 +533,8 @@ def main() -> None:
         show(con, a.sql)
     elif a.cmd == "report":
         report(con, Path(a.out))
+    elif a.cmd == "reference":
+        copy_references(con, Path(a.registry), a.name, a.dry_run)
     elif a.cmd == "readme":
         readme(con, Path(a.out))
     else:
