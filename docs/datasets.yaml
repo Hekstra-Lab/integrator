@@ -224,10 +224,11 @@ datasets:
     kind: simulated
     images: as simdhfr_full180
     cut_by: scripts/physics/make_sim_shoeboxes.py cut --size 25 in env ld, then finalize --size 25 in integrator-cuda-dev
-    note: built 2026-12-10 (jobs 1250726, 1250732) for the 25x25 Laue default; the 21x21 set stays
+    note: built 2026-12-10 (jobs 1250726, 1250732), 670,139 reflections as the 21x21 set, for the 25x25 Laue default
     reference_dir: /n/holylabs/hekstra_lab/Users/laldama/data/simdhfr_reference
   - name: hewl_1118
-    path: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/pytorch_data
+    path: /n/holylabs/hekstra_lab/Users/laldama/data/hewl_1118/shoeboxes_992_25
+    note: copied 2026-12-10 from integrator_data/hewl_1118/pytorch_data (job 1243308), 2,664,858 reflections, 25x25
     kind: real
     images: HEWL Laue, BioCARS, 1118
     cut_by: laue-dials reflections
@@ -244,7 +245,7 @@ datasets:
     reference_dir: /n/holylabs/hekstra_lab/Users/laldama/data/hewl_1118_360/reference
     reference:
       - {as: careless_config4, src: [/n/holylabs/hekstra_lab/Users/laldama/data/1118/config4, /n/holylabs/hekstra_lab/Users/laldama/data/1118/integrated_360.mtz, /n/holylabs/hekstra_lab/Users/laldama/data/1118/run_360.sbatch], what: "rows of laue-dials integrated_HEWL_anom_0999.mtz with BATCH <= 360 (run_360.sbatch), careless config 4 seed 2024, phenix two passes, peak_heights.csv; careless image_id 0-359"}
-    note: rebuilding 2026-12-10 with subset_frames.py --laue --images 360 from hewl_1118 (job 1255776); the original at laue_runs/1118_hewl360 was purged
+    note: rebuilt 2026-12-10 with subset_frames.py --laue --images 360 from hewl_1118 (job 1255776), 966,837 reflections, the row count of the careless config 4 reference; the original at laue_runs/1118_hewl360 was purged
   - name: hewl_1118_3
     path: /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/1118_hewl3/shoeboxes
     kind: real
@@ -256,7 +257,7 @@ datasets:
     kind: real
     images: DHFR Laue, BioCARS, 1117, 180 stills (integrator_data/1117/images)
     cut_by: make_shoeboxes --laue (25x25) --max-images 180 from reference/laue_dials predicted.refl + poly_refined.expt
-    note: rebuilding 2026-12-10 (jobs 1250765, 1250768); the August original at laue_runs/1117_ldint was purged
+    note: rebuilt 2026-12-10 (jobs 1250765, 1250768), 1,044,790 reflections, laue-dials 31d6f10 (integrator branch, as August); no careless or phenix reference yet; the August original at laue_runs/1117_ldint was purged
     reference_dir: /n/holylabs/hekstra_lab/Users/laldama/data/dhfr_1117/reference
   - name: pdz2_1116_pooled
     path: /n/holylabs/hekstra_lab/Users/laldama/data/pdz2_1116/pooled
