@@ -1,0 +1,136 @@
+# dhfr_1117_2x2_svae_bg_streak_pose: the svae_bg x streak_pose cell of the 2x2 {svae_bg, hierarchical} x {learned_basis, streak_pose} on real DHFR, SBGrid 1117
+# (BioCARS Laue, 180 stills; laue-dials upstream main d57f96e via laue-dials-emptyguard 150fb3e at the SBGrid cell
+# 34.297 45.552 99.035, real_space_grid_search; shoeboxes cut at laue.integrate's integrated.refl, 1,381,007, 25x25).
+# configs/sim_truth/mos010_2x2_svae_bg_streak_pose.yaml with only this dataset's values: data_dir, beam_center (dataset.yaml beam_center_px),
+# lambda_min/max 0.89/1.21 (shoebox wavelengths 0.900-1.200 A +- 0.01, as the sim's spectrum +- 0.01) and Wilson
+# init_G 365.7 / init_B 2.9 (scripts/poly/estimate_wilson_init.py on this dataset, counts). Degree 5, as the sim.
+mode: polychromatic
+integrator:
+  name: svae_bg
+  args:
+    encoder_out: 32
+    mc_samples: 50
+    predict_keys:
+    - refl_ids
+    - is_test
+    - qi_mean
+    - qi_var
+    - qbg_mean
+    - qbg_var
+    - intensity.sum.value
+    - intensity.sum.variance
+    - background.sum.value
+    - background.sum.variance
+    - d
+    - wavelength
+    - H
+    - K
+    - L
+    data_dim: 2d
+    d: 1
+    h: 25
+    w: 25
+    gate: responsibility
+optimizer:
+  lr: 0.001
+  weight_decay: 0.0
+  lr_schedule: null
+surrogates:
+  qp:
+    name: streak_pose_profile
+    args:
+      input_dim: 32
+      output_dim: 625
+      beam_center:
+      - 1988.9
+      - 1963.6
+      lambda_min: 0.89
+      lambda_max: 1.21
+      profile_shape:
+      - 1
+      - 25
+      - 25
+      n_components: 3
+      init_grid_scale: 1.0
+      pose_sd_u: 1.0
+      pose_sd_v: 1.0
+      pose_sd_psi_deg: 3.0
+  qbg:
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      eps: 1.0e-06
+      k_min: 0.01
+      in_features: 32
+  qi:
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      eps: 1.0e-06
+      k_min: 0.01
+      in_features: 32
+loss:
+  name: polychromatic_wilson
+  args:
+    degree: 5
+    lambda_min: 0.89
+    lambda_max: 1.21
+    init_G: 365.7
+    init_B: 2.9
+    b_min: 1.0
+    polarization: false
+    lorentz: false
+    intensity_kl_weight: 1.0
+    background_kl_weight: 1.0
+    profile_kl_weight: 1.0
+    bg_rate: 1.0
+    bg_concentration: 1.0
+    n_bins: 30
+    beam_center:
+    - 1988.9
+    - 1963.6
+data_loader:
+  name: polychromatic_data
+  args:
+    data_dir: /n/holylabs/hekstra_lab/Users/laldama/data/dhfr_1117/shoeboxes_25_main
+    batch_size: 512
+    validation_split: 0.2
+    num_workers: 8
+    include_test: true
+    subset_size: null
+    resolution_cutoff: null
+    min_valid_pixels: 10
+    transform: anscombe
+    shoebox_file_names:
+      data_dir: /n/holylabs/hekstra_lab/Users/laldama/data/dhfr_1117/shoeboxes_25_main
+      counts: counts.npy
+      masks: masks.npy
+      reference: metadata.npy
+      standardized_counts: null
+trainer:
+  max_epochs: 60
+  accelerator: gpu
+  devices: 1
+  logger: true
+  precision: '32'
+  check_val_every_n_epoch: 5
+  log_every_n_steps: 10
+  deterministic: false
+  enable_checkpointing: true
+  gradient_clip_val: 1.0
+  gradient_clip_algorithm: norm
+checkpoint:
+  save_top_k: -1
+encoders:
+- name: profile_encoder
+  args:
+    data_dim: 2d
+    encoder_out: 32
+    input_shape:
+    - 25
+    - 25
+    output_activation: none
+- name: intensity_encoder
+  args:
+    data_dim: 2d
+    encoder_out: 32
