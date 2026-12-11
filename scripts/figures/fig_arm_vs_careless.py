@@ -119,7 +119,7 @@ def obs_figure(obs: pl.DataFrame, arms: list[str], dataset: str, out: Path) -> N
         if r == len(arms) - 1:
             ax.set_xlabel(r"$\lambda$ (\AA)")
 
-        x, y = t["x"].to_numpy(), t["y"].to_numpy()
+        x, y = t["px_x"].to_numpy(), t["px_y"].to_numpy()
         sw, xe, ye = np.histogram2d(x, y, bins=24, weights=ew)
         n, _, _ = np.histogram2d(x, y, bins=[xe, ye])
         ax = axes[r, 3]

@@ -9,7 +9,7 @@ Reads, from --src, what `scripts/poly/anomalous_eda.py` wrote:
 
 and writes to --out:
 
-    obs.csv             method, dataset, refl_ids, asu_id, nonanom_id, sign, centric, d, wavelength, x, y, J, v_stat,
+    obs.csv             method, dataset, refl_ids, asu_id, nonanom_id, sign, centric, d, wavelength, px_x, px_y, J, v_stat,
                         scale; one row per arm and observation, plus method `careless_laue` with J = Iobs,
                         v_stat = SigIobs^2 and scale = careless's Scale. Whole Friedel pairs (nonanom_id) are kept or
                         dropped together, a --frac of them, so per-reflection means and Friedel differences are exact
@@ -51,8 +51,8 @@ def main() -> None:
     for f in files:
         arm = f.stem[len("matched_"):]
         t = pl.read_csv(f).filter(pl.col("nonanom_id").is_in(keep)).rename(
-            {"xyzcal_px_0": "x", "xyzcal_px_1": "y"})
-        geo = GEOM + ["x", "y"]
+            {"xyzcal_px_0": "px_x", "xyzcal_px_1": "px_y"})
+        geo = GEOM + ["px_x", "px_y"]
         frames.append(t.select(*geo, "J", "v_stat", "scale").with_columns(method=pl.lit(arm)))
         ref.append(t.select(*geo, pl.col("Iobs").alias("J"), (pl.col("SigIobs") ** 2).alias("v_stat"),
                             pl.col("Scale").alias("scale")))
