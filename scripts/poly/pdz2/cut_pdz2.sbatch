@@ -29,6 +29,9 @@ n_img=$(ls $REF_ROOT/data/e35${p}_${t}_*.mccd | wc -l)
 mkdir -p $OUT_ROOT/$OUT_SUB/$s
 source /n/lab_storage/hekstra_lab/people/aldama/micromamba/etc/profile.d/mamba.sh
 micromamba activate refltorch
+# the env's refltorch.pth names the pre-migration /n/hekstra_lab checkout, so
+# the package is not importable without this
+export PYTHONPATH=${REFLTORCH_SRC:-/n/lab_storage/hekstra_lab/people/aldama/refltorch/src}${PYTHONPATH:+:$PYTHONPATH}
 echo "sweep $s: $n_img images, $src -> $OUT_ROOT/$OUT_SUB/$s"
 # Through the interpreter: the console script's shebang still names the
 # pre-migration /n/hekstra_lab path and fails with "bad interpreter".
