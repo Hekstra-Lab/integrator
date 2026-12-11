@@ -57,6 +57,18 @@ NPROC="${NPROC:-8}"
 source "$MAMBA_SH"
 micromamba activate "$ENV_LD"
 
+# LAUE_DIALS_SRC (default unset = the env's own laue-dials): a laue-dials src/
+# placed first on PYTHONPATH, as sim_laue_process.sbatch and laue_dials_rerun.sbatch
+# take it. laue-dials-emptyguard is upstream main d57f96e (the build of the sim
+# DHFR references) plus guards for an image left with no prediction, which the
+# env's v0.5.1-based build exits on. The module path and commit are logged.
+LAUE_DIALS_SRC="${LAUE_DIALS_SRC:-}"
+if [[ -n "$LAUE_DIALS_SRC" ]]; then
+  export PYTHONPATH="$LAUE_DIALS_SRC${PYTHONPATH:+:$PYTHONPATH}"
+  echo "laue_dials from: $(python -c 'import laue_dials; print(laue_dials.__file__)')" \
+       "commit $(git -C "$LAUE_DIALS_SRC" rev-parse --short HEAD 2>/dev/null)"
+fi
+
 # laue.predict forks a multiprocessing.Pool right after training a scipy KDE
 # (Pool.map(kde.pdf, ...)). fork() copies memory but not threads, so the BLAS
 # locks the KDE left held in the parent deadlock every worker's first kde.pdf
