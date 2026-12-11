@@ -455,3 +455,84 @@ def test_bg_gate_config_builds_computes_svae_bg_responsibility_and_reaches_its_h
             if p.requires_grad and (n.startswith(("bg_head.", "encoders.", "scale_fn.")))
             and (p.grad is None or float(p.grad.abs().sum()) == 0)]
     assert not dead, dead
+
+
+def _gig_model():
+    import yaml
+
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc_gig.yaml").read_text())
+    base = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc.yaml").read_text())
+    assert {**cfg, "integrator": {**cfg["integrator"], "name": "svae_merging"}} == base
+    return construct_integrator(cfg)
+
+
+def test_gig_config_builds_trains_and_reaches_nu_scale_bg_head_encoders_and_wilson():
+    """`_enc_gig`: svae_merging_gig, `_enc` with only `integrator.name` changed."""
+    model = _gig_model().train()
+    assert type(model).__name__ == "SVAEMergingGIGIntegrator"
+    assert float(model.nu()) == pytest.approx(50.0)
+    counts, shoebox, mask, md = _batch()
+    torch.manual_seed(0)
+    out = model._step((counts, shoebox, mask, md), "train")
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    dead = [n for n, p in model.named_parameters()
+            if p.requires_grad and n.startswith(("log_nu", "bg_head.", "encoders.", "scale_fn.", "loss."))
+            and (p.grad is None or float(p.grad.abs().sum()) == 0)]
+    assert not dead, dead
+    assert not any(n.startswith("responsibility_head") for n, _ in model.named_parameters())
+
+
+def test_gig_intensity_elbo_blocks_equal_their_monte_carlo_expectation():
+    """At the returned fixed point, J-block + I-block = E_q[log p(I) + sum log p(J|I) - log q(I) - sum log q(J)]."""
+    import numpy as np
+    from scipy import stats
+
+    from integrator.model.distributions.gig import gig_intensity_elbo
+
+    model = _gig_model()
+    torch.manual_seed(3)
+    n_obs, P_ = 5, 49
+    asu = torch.zeros(n_obs, dtype=torch.long)
+    prf = torch.softmax(torch.randn(n_obs, P_), -1)
+    counts = torch.poisson(3.0 + 400.0 * prf)
+    r = torch.rand(n_obs, P_)
+    mask = torch.ones(n_obs, P_)
+    scale = 0.5 + torch.rand(n_obs)
+    tau = torch.tensor([1.0 / 300.0])
+    alpha = torch.tensor([1.0])
+    with torch.no_grad():
+        g = model._gig_merge(r, counts, mask, scale, prf, tau, alpha, asu, asu)
+    nu = float(model.nu())
+    p, a, b = (float(g[k][0]) for k in ("p_h", "a_h", "b_h"))
+    ai, bi = g["a_i"].double().numpy(), g["b_i"].double().numpy()
+    rng = np.random.default_rng(0)
+    n = 400_000
+    w = math.sqrt(a * b)
+    I_ = stats.geninvgauss.rvs(p, w, scale=math.sqrt(b / a), size=n, random_state=rng)
+    J = rng.gamma(ai[None, :], 1.0 / bi[None, :], size=(n, n_obs))
+    logz = float(gig_intensity_elbo(*(torch.tensor(x, dtype=torch.float64) for x in (p, a, b))))
+    log_q_i = -logz + (p - 1) * np.log(I_) - 0.5 * (a * I_ + b / I_)
+    log_p_i = stats.gamma.logpdf(I_, 1.0, scale=300.0)
+    log_p_j = stats.gamma.logpdf(J, nu, scale=I_[:, None] / nu).sum(1)
+    log_q_j = stats.gamma.logpdf(J, ai[None, :], scale=1.0 / bi[None, :]).sum(1)
+    f = log_p_i + log_p_j - log_q_i - log_q_j
+    mc, se = f.mean(), f.std() / math.sqrt(n)
+    analytic = float(g["j_block"].double().sum() + g["i_block"].double().sum())
+    assert abs(mc - analytic) < 5 * se + 1e-3 * abs(analytic), (mc, se, analytic)
+
+
+def test_gig_finalize_merge_fills_buffers_with_the_moment_matched_gig():
+    from integrator.model.distributions.gig import gig_mean_var
+
+    model = _gig_model()
+    counts, shoebox, mask, md = _batch()
+    model.finalize_merge([(counts, shoebox, mask, md)])
+    unique = torch.unique(md["asu_id"])
+    assert bool(model.buffer_seen[unique].all())
+    with torch.no_grad():
+        *_, uq, _, _, _, g = model._merge_inputs(counts, shoebox, mask, md, 1)
+    mean, var = gig_mean_var(g["p_h"], g["a_h"], g["b_h"])
+    qi = model.get_merged_qi()
+    assert torch.allclose(qi.mean[uq], mean.float(), rtol=1e-4)
+    assert torch.allclose(qi.variance[uq], var.float(), rtol=1e-3)
