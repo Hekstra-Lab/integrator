@@ -59,3 +59,29 @@ def test_svae_bg_builds_qi_qbg_heads_that_training_does_not_reach(rel):
     m._step(_poly_batch(), step="train")["loss"].backward()
     heads = [(n, p) for n, p in m.named_parameters() if n.startswith(("surrogates.qi.", "surrogates.qbg."))]
     assert heads and all(p.grad is None or float(p.grad.abs().sum()) == 0 for _, p in heads)
+
+
+MOSAIC = ["005", "025", "050"]
+
+
+@pytest.mark.parametrize("m", MOSAIC)
+def test_mosaic_streak_pose_cell_differs_from_its_learned_cell_only_in_qp(m):
+    yaml = pytest.importorskip("yaml")
+    lb = yaml.safe_load((ROOT / f"mos{m}_m0_default_svae_bg.yaml").read_text())
+    sp = yaml.safe_load((ROOT / f"mos{m}_m0_2x2_svae_bg_streak_pose.yaml").read_text())
+    ref = yaml.safe_load((ROOT / "mos010_2x2_svae_bg_streak_pose.yaml").read_text())
+    assert sp["surrogates"]["qp"] == ref["surrogates"]["qp"]
+    lb["surrogates"].pop("qp"), sp["surrogates"].pop("qp")
+    assert lb == sp
+
+
+@pytest.mark.parametrize("m", MOSAIC)
+def test_mosaic_streak_pose_cell_trains_through_the_factory(m):
+    model = _model(f"mos{m}_m0_2x2_svae_bg_streak_pose.yaml").train()
+    out = model._step(_poly_batch(), step="train")
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    dead = [n for n, p in model.named_parameters()
+            if p.requires_grad and n.startswith(("encoders.", "surrogates.qp."))
+            and (p.grad is None or float(p.grad.abs().sum()) == 0)]
+    assert not dead, dead
