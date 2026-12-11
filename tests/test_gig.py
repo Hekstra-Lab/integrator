@@ -4,12 +4,15 @@ E[1/I], Var[I], the log-partition and its order derivative are what training and
 `gig_moments`' E[I] goes through a recurrence that cancels at large |p| and is used for nothing here.
 """
 
+import mpmath as mp
 import pytest
 import torch
 
-mp = pytest.importorskip("mpmath")
-
-from integrator.model.distributions.gig import gig_intensity_elbo, gig_mean_var, gig_moments  # noqa: E402
+from integrator.model.distributions.gig import (
+    gig_intensity_elbo,
+    gig_mean_var,
+    gig_moments,
+)
 
 CASES = [  # (p, a, b): p = alpha - nu N, a = 2 tau, b = 2 nu sum E[J]
     (1.0 - 50 * 3, 2e-3, 2 * 50 * 3 * 400.0),
