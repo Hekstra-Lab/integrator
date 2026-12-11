@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-387 scripts.
+389 scripts.
 
 ## Start here
 
@@ -180,6 +180,7 @@ per job, and it lives in the repo".
 | `figures/explore_profile_model.py` | See a trained streak profile model at work: the profile it predicts for any detector position and wavelength. |
 | `figures/fig_architecture_diagrams.py` | Architecture diagrams of the integrators, profile models, encoders, exports and the planned joint model. |
 | `figures/fig_arm_metrics.py` | What each arm is worth after scaling, merging and refinement. |
+| `figures/fig_arm_vs_careless.py` | Trained svae_merging arms against careless on hewl_1118: per-observation intensities and scales, and merged F and DANO. |
 | `figures/fig_basis_convergence.py` | The learned basis converging, svae against hierarchical, per dataset. |
 | `figures/fig_careless_stats.py` | What careless reports and DIALS cannot be asked for, by resolution shell. |
 | `figures/fig_ccsym.py` | CCsym by resolution shell, one panel per pump delay, arms on one axis. |
@@ -224,6 +225,7 @@ per job, and it lives in the repo".
 | `figures/render_all.sh` * | Re-render every reported figure from docs/figures/data/, then rebuild the |
 | `figures/shapes.py` | Shape statistics of a profile image, shared by the figure scripts. |
 | `figures/tables.py` | LaTeX tables in the mydesign dialect: booktabs rules and siunitx columns. |
+| `figures/tidy_arm_vs_careless.py` | Trained svae_merging arms beside careless on the same hewl_1118 observations, as plot-ready tables. |
 | `figures/tidy_hparams.py` | Hyperparameter tables for a set of runs, from their own config logs. |
 | `figures/tidy_intensities.py` | Predicted intensities from several runs into one long table. |
 | `figures/tidy_mono.py` | Reduce a monochromatic run to the long-format tables its figures draw. |
