@@ -168,6 +168,9 @@ def merged(args) -> None:
         rows.append({"method": label, "shell": -1, "d_hi": float(acen["d"].max()), "d_lo": float(acen["d"].min()),
                      "n_pairs": int(ok.sum()),
                      "cc_dano": float(np.corrcoef((fp - fm)[ok], acen["dano_c"].to_numpy()[ok])[0, 1])})
+    if args.write_joined:
+        j.write_csv(args.write_joined)
+        print(f"wrote {args.write_joined}: {j.height} common reflections, F(+)/F(-) per MTZ beside Fc and dano_c")
     out = pl.DataFrame(rows)
     with pl.Config(tbl_rows=200, tbl_cols=20, float_precision=4, tbl_width_chars=200):
         print(out)
@@ -239,8 +242,10 @@ def obs(args) -> None:
     print(f"careless predictions: {len(p)} rows; {j.height} matched one-to-one to the rb table (image map {off})")
     j = j.filter((pl.col("scale") > 0) & (pl.col("Scale") > 0))
     if args.write_matched is not None:
+        extra = [c for c in ("Iobs", "SigIobs", "wavelength", "xyzcal_px_0", "xyzcal_px_1") if c in j.columns] \
+            if args.matched_extra else []
         j.select("refl_ids", "asu_id", "nonanom_id", "sign", "centric", "d", "img", "scale", "Scale", "J", "v_stat",
-                 "y").sort("refl_ids").write_csv(args.write_matched)
+                 "y", *extra).sort("refl_ids").write_csv(args.write_matched)
         print(f"wrote {args.write_matched}: {j.height} matched observations")
         if args.matched_only:
             return
@@ -416,6 +421,9 @@ def main() -> None:
     m.add_argument("--mtz", nargs="+", required=True, help="label=path, F(+)/SigF(+)/F(-)/SigF(-) columns")
     m.add_argument("--n-shells", type=int, default=10)
     m.add_argument("--out", type=Path, default=None)
+    m.add_argument("--write-joined", type=Path, default=None,
+                   help="csv of the common reflections: H, K, L, d, centric, |F_calc(+)| (Fc), DANO_calc (dano_c) and "
+                        "Fp/sFp/Fm/sFm per MTZ label")
     o = sub.add_parser("obs", help="per-observation scales and intensities against careless's, and the factorial merge")
     o.add_argument("--pdb", type=Path, required=True)
     o.add_argument("--wavelength", type=float, default=1.1)
@@ -435,6 +443,8 @@ def main() -> None:
                         "careless's Scale, J, v_stat, y = J / scale "
                         "(the input of scripts/poly/fit_scale_to_careless.py)")
     o.add_argument("--matched-only", action="store_true", help="stop after --write-matched")
+    o.add_argument("--matched-extra", action="store_true",
+                   help="--write-matched also writes laue-dials' Iobs and SigIobs, the wavelength and xyzcal.px")
     o.add_argument("--write-mtz", type=Path, default=None,
                    help="write <dir>/{j_ours,iobs}[_careless_scale]_0.mtz: J or Iobs with either scale, rb-merged")
     o.add_argument("--min-scale-frac", type=float, default=None,

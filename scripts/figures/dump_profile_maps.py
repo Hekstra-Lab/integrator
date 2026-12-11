@@ -106,7 +106,11 @@ def gate_of(outputs):
     """
     if not isinstance(outputs, dict):
         return None
-    for key in ("signal_prob",):
+    # The svae_merging family returns its gate, (B, P) and masked, as
+    # `responsibility`: sigmoid(profile logit + gate head) for
+    # `svae_merging`, I0 p / (I0 p + B) for `svae_merging_bg_gate` and
+    # `svae_merging_gig`.
+    for key in ("signal_prob", "responsibility"):
         if key in outputs:
             return outputs[key]
     inner = outputs.get("forward_out")
