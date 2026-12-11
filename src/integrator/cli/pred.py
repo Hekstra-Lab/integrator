@@ -498,6 +498,7 @@ def main():
                     "svae_merging_scale_prior",
                     "svae_merging_careless_scale",
                     "svae_merging_careless_scale_log",
+                    "svae_merging_bg_gate",
                     "svae_difference_merging",
                     "svae_merging_refinement",
                     "svae_pixel_refinement",

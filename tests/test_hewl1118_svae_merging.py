@@ -409,3 +409,49 @@ def test_scaleonly_config_loads_trained_integration_freezes_it_and_trains_only_t
     after = model.state_dict()
     moved = [k for k in before if not torch.equal(before[k], after[k])]
     assert moved and all(k.startswith("scale_fn.") for k in moved), moved
+
+
+def test_bg_gate_config_builds_computes_svae_bg_responsibility_and_reaches_its_head():
+    """`_enc_bggate`: svae_merging_bg_gate, `_enc` with only `integrator.name` changed."""
+    import yaml
+
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc_bggate.yaml").read_text())
+    base = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc.yaml").read_text())
+    assert {**cfg, "integrator": {**cfg["integrator"], "name": "svae_merging"}} == base
+    model = construct_integrator(cfg).train()
+    assert type(model).__name__ == "SVAEMergingBgGateIntegrator"
+    assert model.responsibility_head is None
+    assert not any(n.startswith("responsibility_head") for n, _ in model.named_parameters())
+    counts, shoebox, mask, md = _batch()
+    # the per-pixel gate the merge receives reproduces svae_bg's r = I0 p / (I0 p + B)
+    b = counts.shape[0]
+    raw = torch.randn(b) * 0.5 + 2.0
+    prf = torch.softmax(torch.randn(b, P), -1)
+    logits = prf.log() + torch.randn(b, 1)
+    seen = {}
+
+    def spy(self, logits_, gate_, *a, **k):
+        seen["r"] = torch.sigmoid(logits_ + gate_)
+        raise StopIteration
+
+    from integrator.model.scaling.svae_merging import SVAEMergingIntegrator
+
+    orig = SVAEMergingIntegrator._responsibility_merge
+    SVAEMergingIntegrator._responsibility_merge = spy
+    try:
+        with pytest.raises(StopIteration):
+            model._responsibility_merge(logits, raw, counts, torch.ones(b), prf, mask)
+    finally:
+        SVAEMergingIntegrator._responsibility_merge = orig
+    b0 = torch.nn.functional.softplus(raw).unsqueeze(-1)
+    i0 = ((prf * (counts - b0)).sum(-1, keepdim=True) / prf.pow(2).sum(-1, keepdim=True)).clamp_min(0)
+    want = (i0 * prf / (i0 * prf + b0)).clamp(1e-6, 1 - 1e-6)
+    assert torch.allclose(seen["r"], want, rtol=1e-4, atol=1e-6)
+    torch.manual_seed(0)
+    out = model._step((counts, shoebox, mask, md), "train")
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    dead = [n for n, p in model.named_parameters()
+            if p.requires_grad and (n.startswith(("bg_head.", "encoders.", "scale_fn.")))
+            and (p.grad is None or float(p.grad.abs().sum()) == 0)]
+    assert not dead, dead
