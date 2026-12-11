@@ -364,3 +364,48 @@ def test_difference_merging_config_builds_trains_and_reaches_scale_and_encoders(
             if p.requires_grad and (n.startswith("scale_fn.") or n.startswith("encoders."))
             and (p.grad is None or float(p.grad.abs().sum()) == 0)]
     assert not dead, dead
+
+
+def test_scaleonly_config_loads_trained_integration_freezes_it_and_trains_only_the_scale(tmp_path):
+    """`_enc_scaleonly`: `_enc` warm-started from a checkpoint without scale_fn.*, everything but the scale frozen."""
+    import yaml
+
+    base = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc.yaml").read_text())
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc_scaleonly.yaml").read_text())
+    same = {**cfg, "integrator": {**cfg["integrator"], "args": dict(cfg["integrator"]["args"])},
+            "optimizer": dict(cfg["optimizer"])}
+    assert same["integrator"]["args"].pop("init_from_checkpoint").endswith("enc_e59_noscale.ckpt")
+    assert same["optimizer"].pop("frozen_params") == ["encoders.", "surrogates.", "responsibility_head.", "loss."]
+    assert same == base
+    # a stand-in "trained" source: a fresh _enc model with every non-scale tensor perturbed, scale keys removed
+    torch.manual_seed(1)
+    src = construct_integrator(base)
+    with torch.no_grad():
+        for n, p in src.named_parameters():
+            p.add_(0.01 * torch.randn_like(p))
+    sd = {k: v for k, v in src.state_dict().items() if not k.startswith("scale_fn.")}
+    ckpt = tmp_path / "noscale.ckpt"
+    torch.save({"state_dict": sd}, ckpt)
+    cfg["integrator"]["args"]["init_from_checkpoint"] = str(ckpt)
+    torch.manual_seed(0)
+    model = construct_integrator(cfg).train()
+    fresh_scale = construct_integrator(base).scale_fn.state_dict()
+    for k, v in model.state_dict().items():
+        if k in sd:
+            assert torch.equal(v, sd[k]), k
+    trainable = [n for n, p in model.named_parameters() if p.requires_grad]
+    assert trainable and all(n.startswith("scale_fn.") for n in trainable)
+    assert {n for n, _ in model.scale_fn.named_parameters()} == {n[len("scale_fn."):] for n in trainable}
+    assert set(fresh_scale) == set(model.scale_fn.state_dict())
+    opt = model.configure_optimizers()
+    opt = opt["optimizer"] if isinstance(opt, dict) else (opt[0][0] if isinstance(opt, tuple) else opt)
+    before = {k: v.clone() for k, v in model.state_dict().items()}
+    counts, shoebox, mask, md = _batch()
+    out = model._step((counts, shoebox, mask, md), "train")
+    assert torch.isfinite(out["loss"])
+    opt.zero_grad()
+    out["loss"].backward()
+    opt.step()
+    after = model.state_dict()
+    moved = [k for k in before if not torch.equal(before[k], after[k])]
+    assert moved and all(k.startswith("scale_fn.") for k in moved), moved
