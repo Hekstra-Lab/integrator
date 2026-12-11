@@ -227,14 +227,16 @@ datasets:
     reference_dir: /n/holylabs/hekstra_lab/Users/laldama/data/hewl_1118/reference
     reference:
       - {as: laue_dials, src: [/n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/*HEWL_anom_*, /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/laue.*.log, /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/process.sh, /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/ld_rvals.csv], what: "laue-dials v0.5.1 processing of the 3049 images (process.sh); the shoeboxes were cut from integrated_HEWL_anom_3049.refl + poly_refined_HEWL_anom_3049.expt, first 1000 images"}
-      - {as: careless_phenix, src: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/laue-dials-careless, what: "careless merges of laue.integrate and their phenix refinements"}
-      - {as: careless_config4, src: /n/holylabs/hekstra_lab/Users/laldama/data/1118/config4, what: "careless config 4 merge of laue.integrate + phenix + peak_heights.csv: the hewl_1118 reference arm"}
+      - {as: careless_phenix, src: /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/laue-dials-careless, what: "careless configs 3, 4, 6 on integrated_HEWL_anom_0999.mtz (992 images, image_id 0-991) and their phenix refinements (ld_rvals.csv)"}
       - {as: precognition, src: [/n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/precognition, /n/lab_storage/hekstra_lab/people/aldama/integrator_data/hewl_1118/precog_rvals.csv], what: "Precognition processing of the same data"}
   - name: hewl_1118_360
     path: /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/1118_hewl360/shoeboxes
     kind: real
     images: HEWL Laue, BioCARS, 1118, 360-image subset
-    cut_by: laue-dials reflections
+    cut_by: laue-dials reflections; images 1-360 of hewl_1118
+    reference_dir: /n/holylabs/hekstra_lab/Users/laldama/data/hewl_1118_360/reference
+    reference:
+      - {as: careless_config4, src: [/n/holylabs/hekstra_lab/Users/laldama/data/1118/config4, /n/holylabs/hekstra_lab/Users/laldama/data/1118/integrated_360.mtz, /n/holylabs/hekstra_lab/Users/laldama/data/1118/run_360.sbatch], what: "rows of laue-dials integrated_HEWL_anom_0999.mtz with BATCH <= 360 (run_360.sbatch), careless config 4 seed 2024, phenix two passes, peak_heights.csv; careless image_id 0-359"}
     note: lost in the 2026-12-09 netscratch purge (path kept as it was); not rebuilt
   - name: hewl_1118_3
     path: /n/netscratch/hekstra_lab/Lab/laldama/laue_runs/1118_hewl3/shoeboxes
