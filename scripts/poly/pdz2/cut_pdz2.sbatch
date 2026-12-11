@@ -30,7 +30,9 @@ mkdir -p $OUT_ROOT/$OUT_SUB/$s
 source /n/lab_storage/hekstra_lab/people/aldama/micromamba/etc/profile.d/mamba.sh
 micromamba activate refltorch
 echo "sweep $s: $n_img images, $src -> $OUT_ROOT/$OUT_SUB/$s"
-refltorch.mksbox-laue \
+# Through the interpreter: the console script's shebang still names the
+# pre-migration /n/hekstra_lab path and fails with "bad interpreter".
+python "$(command -v refltorch.mksbox-laue)" \
   --data-dir "$src" \
   --refl predicted.refl \
   --expt poly_refined.expt \
