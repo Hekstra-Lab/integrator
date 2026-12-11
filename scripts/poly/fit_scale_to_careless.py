@@ -110,7 +110,8 @@ and the scale is fitted to E[z_i^2] = ((J_i - s_i E[I_h])^2 + s_i^2 Var[I_h]) / 
 so the uncertainty of a weak reflection reaches the scale the way careless's variational q(F) carries it.
 Centric reflections get the same exponential prior here, not careless's centric Wilson. `--wilson-sigma
 learned_bins` / `learned_gb` learn Sigma alongside the scale, per d bin or as G exp(-2 B s^2) (the pixel model's
-form), by the Wilson cross entropy with E[I_h] detached. `--ih wilson_novar` keeps
+form), by the Wilson cross entropy with E[I_h] detached; `fixed_gb` holds Sigma at the least-squares
+G exp(-2 B s^2) through the initial per-bin values. `--ih wilson_novar` keeps
 the posterior mean and drops the s_i^2 Var[I_h] term, which separates the prior's shift of I_h from the variance.
 
 The fitted scale is still scored against careless's log Scale in the output table.
@@ -557,8 +558,9 @@ def main() -> None:
                     help="with --target J, the merged intensity: weighted least squares, or the truncated-normal "
                     "posterior under a per-d-bin exponential Wilson prior with its variance carried into the scale; wilson_novar "
                     "uses the same posterior mean and leaves the variance out")
-    ap.add_argument("--wilson-sigma", choices=["fixed", "learned_bins", "learned_gb"], default="fixed",
-                    help="with --ih wilson*, Sigma held at its initial per-bin value, learned per d bin, or learned as "
+    ap.add_argument("--wilson-sigma", choices=["fixed", "fixed_gb", "learned_bins", "learned_gb"], default="fixed",
+                    help="with --ih wilson*, Sigma held at its initial per-bin value, held at the least-squares G exp(-2 B s^2) through "
+                    "those values, learned per d bin, or learned as "
                     "G exp(-2 B s^2) as the pixel model's Wilson loss does; learned Sigma minimises the Wilson cross "
                     "entropy mean_h [log Sigma_h + E[I_h] / Sigma_h] with E[I_h] detached")
     ap.add_argument("--studentt-dof", type=float, default=64.0, help="with --target J; careless config4 uses 64")
@@ -685,7 +687,7 @@ def main() -> None:
                     sig_params = [torch.nn.Parameter(sigma_b.log().clone())]
                     def sigma_g(sp=sig_params, bg=bin_g):
                         return sp[0].exp()[bg]
-                elif args.wilson_sigma == "learned_gb":
+                elif args.wilson_sigma in ("learned_gb", "fixed_gb"):
                     # start from the least-squares line log Sigma_b = log G - 2 B s_b^2 through the initial bins
                     s2_tr = 0.25 / d_tr.pow(2)
                     s2_b = torch.zeros(100, device=dev).index_add_(0, d_bin, s2_tr) / n_obs_d.clamp_min(1)
@@ -696,7 +698,9 @@ def main() -> None:
                     def sigma_g(sp=sig_params, s2=s2_g):
                         return torch.exp(sp[0] - 2.0 * sp[1] * s2)
                     print(f"Wilson G, B initial: {float(coef[0].exp()):.4g} {float(coef[1]):.4g}", flush=True)
-                if args.wilson_sigma != "fixed":
+                    if args.wilson_sigma == "fixed_gb":
+                        tau_g = 1.0 / sigma_g().detach()
+                if args.wilson_sigma.startswith("learned"):
                     opt_sig = torch.optim.Adam(sig_params, lr=args.lr)
                     seen_g = n_obs_g > 0
         for step in range(args.steps):
@@ -710,7 +714,7 @@ def main() -> None:
                     ih = (torch.zeros(n_g, device=dev, dtype=s_.dtype).index_add_(0, gt, ivar * s_ * Jt)
                           / torch.zeros(n_g, device=dev, dtype=s_.dtype).index_add_(0, gt, ivar * s_ * s_).clamp_min(1e-30))
                 if args.ih.startswith("wilson"):
-                    if args.wilson_sigma != "fixed":
+                    if args.wilson_sigma.startswith("learned"):
                         tau_g = 1.0 / sigma_g().detach()
                     with torch.no_grad():
                         prec = torch.zeros(n_g, device=dev, dtype=s_.dtype).index_add_(0, gt, ivar * s_ * s_)
@@ -742,7 +746,7 @@ def main() -> None:
                     gm = torch.zeros(100, device=dev, dtype=ls_raw.dtype).index_add_(0, d_bin, ls_raw) / n_obs_d.clamp_min(1)
                     pen = gm[n_obs_d > 0].pow(2).mean()
                 loss = nll + args.gauge_weight * pen
-                if args.ih.startswith("wilson") and args.wilson_sigma != "fixed":
+                if args.ih.startswith("wilson") and args.wilson_sigma.startswith("learned"):
                     # only Sigma reaches this term: E[I_h] is detached and Sigma does not enter the likelihood's graph
                     opt_sig.zero_grad()
                     sg = sigma_g()[seen_g]
@@ -750,7 +754,7 @@ def main() -> None:
                 loss.backward()
                 opt.step()
                 sched.step()
-                if args.ih.startswith("wilson") and args.wilson_sigma != "fixed":
+                if args.ih.startswith("wilson") and args.wilson_sigma.startswith("learned"):
                     opt_sig.step()
                 if step % args.print_every == 0 or step == args.steps - 1:
                     qs = torch.quantile(ls_raw.detach()[:: max(1, ls_raw.numel() // 100_000)],
@@ -766,7 +770,7 @@ def main() -> None:
             sched.step()
             if step % 500 == 0 or step == args.steps - 1:
                 print(f"{v} step {step} rms_within {float(loss.sqrt()):.4f}", flush=True)
-        if args.target == "J" and args.ih.startswith("wilson") and args.wilson_sigma != "fixed":
+        if args.target == "J" and args.ih.startswith("wilson") and args.wilson_sigma.startswith("learned"):
             with torch.no_grad():
                 sg_end = sigma_g()[seen_g]
             print(f"Wilson Sigma_h after training (min, median, max): {float(sg_end.min()):.4g} "
