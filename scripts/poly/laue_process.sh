@@ -14,6 +14,15 @@
 #
 # Tutorial: https://rs-station.github.io/laue-dials/tutorials/tutorials.html
 #
+# PROTOCOL=serial_tutorial runs instead the laue-dials SERIAL DHFR tutorial
+# (rs-station.org/laue-dials/tutorials/serial_dhfr/serial_laue_dhfr_rst.html and
+# its serial_pipeline.sh), command for command: import straight to stills with
+# pixels.mask, find_spots with the mask, pink_indexer at 1.1 A +- 7.5% with the
+# known cell and index_only, NO sequence_to_stills, optimize_indexing with the
+# cell and 5 macrocycles. Its published counts are 85,428 strong spots, 32,817
+# indexed, 61,616 after optimize_indexing, 320,713 predicted, 317,633 integrated.
+# The default PROTOCOL=rotation is the sequence above, unchanged.
+#
 # Usage (defaults are for DHFR / SBGrid 1117):
 #   DATA_DIR=... OUT=... ./laue_process.sh
 # Override any parameter via the environment, e.g. SG=5 CELL=... for PDZ2.
@@ -53,6 +62,9 @@ TRUSTED="${TRUSTED:-}"                      # detector trusted range "min,max" (
 INDEX_METHOD="${INDEX_METHOD:-}"            # laue.index method; real_space_grid_search (needs CELL) holds the
                                             # known cell over many frames where fft3d shrinks it; empty = fft3d default
 NPROC="${NPROC:-8}"
+PROTOCOL="${PROTOCOL:-rotation}"            # rotation (default, unchanged) | serial_tutorial
+MASK="${MASK:-}"                            # a DIALS pixel mask (e.g. the tutorial's pixels.mask); empty = none
+case "$PROTOCOL" in rotation|serial_tutorial) ;; *) echo "unknown PROTOCOL=$PROTOCOL" >&2; exit 2;; esac
 
 source "$MAMBA_SH"
 micromamba activate "$ENV_LD"
@@ -94,7 +106,11 @@ pix=(); [[ -n "$PIXEL" ]] && pix=(geometry.detector.panel.pixel="$PIXEL")
 src=(input.template="$IMG_TEMPLATE"); [[ -n "$IMG_FILE" ]] && src=("$IMG_FILE")
 ref=(); [[ -n "$REF_GEOM" ]] && ref=(input.reference_geometry="$REF_GEOM")
 tr=(); [[ -n "$TRUSTED" ]] && tr=(geometry.detector.panel.trusted_range="$TRUSTED")
+msk=(); [[ -n "$MASK" ]] && msk=(lookup.mask="$MASK")
+stills=(); [[ "$PROTOCOL" == "serial_tutorial" ]] && stills=(convert_sequences_to_stills=True)
 dials.import \
+  "${msk[@]}" \
+  "${stills[@]}" \
   geometry.scan.oscillation="$OSC" \
   geometry.goniometer.axes="$GONIO_AXES" \
   "${inv[@]}" \
@@ -110,7 +126,11 @@ fi
 
 if have "$OUT/strong.refl"; then echo "  [2/8] skip (strong.refl exists)"; else
 echo "===== [2/8] laue.find_spots ====="
+msk=(); [[ -n "$MASK" ]] && msk=(lookup.mask="$MASK")
+nosb=(); [[ "$PROTOCOL" == "serial_tutorial" ]] && nosb=(output.shoeboxes=False)
 laue.find_spots "$OUT/imported.expt" \
+  "${msk[@]}" \
+  "${nosb[@]}" \
   output.reflections="$OUT/strong.refl" \
   output.log="$OUT/laue.find_spots.log" \
   spotfinder.mp.nproc="$NPROC" \
@@ -125,6 +145,31 @@ echo "===== [3/8] laue.index ====="
 # (HEWL). Set CELL to constrain it (DHFR), leave empty to omit.
 cellarg=(); [[ -n "$CELL" ]] && cellarg=(indexer.indexing.known_symmetry.unit_cell="$CELL")
 methodarg=(); [[ -n "$INDEX_METHOD" ]] && methodarg=(indexer.indexing.method="$INDEX_METHOD")
+if [[ "$PROTOCOL" == "serial_tutorial" ]]; then
+laue.index "$OUT/imported.expt" "$OUT/strong.refl" \
+  laue_output.final_output.experiments="$OUT/monochromatic.expt" \
+  laue_output.final_output.reflections="$OUT/monochromatic.refl" \
+  laue_output.log="$OUT/laue.index.log" \
+  indexer.indexing.nproc="$NPROC" \
+  indexer.indexing.method="pink_indexer" \
+  indexer.indexing.pink_indexer.wavelength=1.1 \
+  indexer.indexing.pink_indexer.percent_bandwidth=15 \
+  indexer.indexing.pink_indexer.max_refls=50 \
+  indexer.indexing.pink_indexer.min_lattices=20 \
+  indexer.indexing.pink_indexer.rotogram_grid_points=360 \
+  indexer.indexing.pink_indexer.voxel_grid_points=250 \
+  indexer.indexing.known_symmetry.space_group="$SG" \
+  indexer.indexing.known_symmetry.unit_cell="$CELL" \
+  indexer.indexing.refinement_protocol.mode=None \
+  indexer.indexing.stills.ewald_proximal_volume_max=0.03 \
+  indexer.indexing.stills.rmsd_min_px=20 \
+  indexer.indexing.stills.refine_all_candidates=True \
+  indexer.indexing.joint_indexing=False \
+  indexer.refinement.reflections.outlier.algorithm=None \
+  indexer.refinement.parameterisation.auto_reduction.action=fix \
+  indexer.refinement.parameterisation.scan_varying=False \
+  laue_output.index_only=True
+else
 laue.index "$OUT/imported.expt" "$OUT/strong.refl" \
   laue_output.final_output.experiments="$OUT/monochromatic.expt" \
   laue_output.final_output.reflections="$OUT/monochromatic.refl" \
@@ -137,8 +182,14 @@ laue.index "$OUT/imported.expt" "$OUT/strong.refl" \
   indexer.refinement.parameterisation.auto_reduction.action=fix \
   laue_output.index_only=False
 fi
+fi
 
-if have "$OUT/stills.refl"; then echo "  [4/8] skip (stills.refl exists)"; else
+# serial data are already stills: the tutorial optimizes monochromatic.* directly
+SRC_EXPT="$OUT/stills.expt"; SRC_REFL="$OUT/stills.refl"
+if [[ "$PROTOCOL" == "serial_tutorial" ]]; then
+  SRC_EXPT="$OUT/monochromatic.expt"; SRC_REFL="$OUT/monochromatic.refl"
+  echo "  [4/8] skip (serial_tutorial: no sequence_to_stills)"
+elif have "$OUT/stills.refl"; then echo "  [4/8] skip (stills.refl exists)"; else
 echo "===== [4/8] laue.sequence_to_stills ====="
 laue.sequence_to_stills "$OUT/monochromatic.expt" "$OUT/monochromatic.refl" \
   output.experiments="$OUT/stills.expt" \
@@ -148,7 +199,9 @@ fi
 
 if have "$OUT/optimized.refl"; then echo "  [5/8] skip (optimized.refl exists)"; else
 echo "===== [5/8] laue.optimize_indexing ====="
-laue.optimize_indexing "$OUT/stills.expt" "$OUT/stills.refl" \
+optcell=(); [[ "$PROTOCOL" == "serial_tutorial" ]] && optcell=(geometry.unit_cell="$CELL" n_macrocycles=5)
+laue.optimize_indexing "$SRC_EXPT" "$SRC_REFL" \
+  "${optcell[@]}" \
   output.experiments="$OUT/optimized.expt" \
   output.reflections="$OUT/optimized.refl" \
   output.log="$OUT/laue.optimize_indexing.log" \
