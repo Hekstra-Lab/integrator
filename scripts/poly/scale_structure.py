@@ -75,6 +75,10 @@ def main() -> None:
     ap.add_argument("--det-bins", type=int, default=24)
     ap.add_argument("--abs-bins", type=int, default=4)
     ap.add_argument("--lambda-step", type=float, default=0.005)
+    ap.add_argument("--write-fit", type=Path, default=None,
+                    help="directory: per scale, fit_<label>.csv with refl_ids, the full model's structured part "
+                         "exp(g + w + pol + D + A) as scale_fit (the per-reflection term r is left out: it differs "
+                         "between Friedel mates and is not a function of the metadata), and w_term = w(lambda)")
     a = ap.parse_args()
     if a.components:
         a.components.mkdir(parents=True, exist_ok=True)
@@ -83,7 +87,7 @@ def main() -> None:
     done_careless = False
     for spec in a.matched:
         arm, path = spec.split("=", 1)
-        t = pl.read_csv(path, columns=["asu_id", "img", "d", "wavelength", "xyzcal_px_0", "xyzcal_px_1", "scale",
+        t = pl.read_csv(path, columns=["refl_ids", "asu_id", "img", "d", "wavelength", "xyzcal_px_0", "xyzcal_px_1", "scale",
                                        "Scale"])
         t = t.filter((pl.col("scale") > 0) & (pl.col("Scale") > 0))
         lam, d = t["wavelength"].to_numpy(), t["d"].to_numpy()
@@ -123,6 +127,11 @@ def main() -> None:
                 print(f"{label:10s} {'+'.join(m):18s} r2_within {rows[-1]['r2_within']:.3f}  sd_resid "
                       f"{rows[-1]['sd_resid']:.3f}" + (f"  pol c2 {beta[0]:+.3f} s2 {beta[1]:+.3f}" if len(beta)
                                                          else ""), flush=True)
+            if a.write_fit:
+                a.write_fit.mkdir(parents=True, exist_ok=True)
+                structured = fit - coef["R"][r]
+                pl.DataFrame({"refl_ids": t["refl_ids"].to_numpy(), "scale_fit": np.exp(structured),
+                              "w_term": coef["w"][lb]}).write_csv(a.write_fit / f"fit_{label}.csv")
             if a.components:
                 img_ids = np.unique(t["img"].to_numpy())
                 lam_ids = np.unique(np.floor(lam / a.lambda_step).astype(np.int64))
