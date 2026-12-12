@@ -99,8 +99,8 @@ def obs_figure(obs: pl.DataFrame, arms: list[str], dataset: str, out: Path) -> N
         ax = axes[r, 1]
         binned(ax, snr[pos], J[pos] / Io[pos], np.r_[0.5, 1, 2, 3, 5, 8, 12, 20, 35, 60, 100, 200], pal[arm])
         ax.set_xscale("log")
-        ax.set_yscale("log")
         ax.axhline(1.0, **figstyle.reference_style())
+        ax.set_ylim(0.8, 2.0)
         ax.set_ylabel(r"$J / I_\mathrm{obs}$")
         if r == len(arms) - 1:
             ax.set_xlabel(r"$I_\mathrm{obs}/\sigma$ (laue)")
@@ -128,8 +128,8 @@ def obs_figure(obs: pl.DataFrame, arms: list[str], dataset: str, out: Path) -> N
         ax.set_aspect("equal")
         ax.set_xticks([])
         ax.set_yticks([])
-        if r == len(arms) - 1:
-            ax.set_xlabel(r"mean $e_w$ on the detector")
+        if r == 0:
+            ax.set_title(r"mean $e_w$, detector", fontsize="x-small")
 
         sign = t["sign"].to_numpy()
         cen = t["centric"].to_numpy().astype(bool)
@@ -151,57 +151,69 @@ def obs_figure(obs: pl.DataFrame, arms: list[str], dataset: str, out: Path) -> N
 
 
 def merged_figure(m: pl.DataFrame, labels: list[str], dataset: str, out: Path) -> None:
+    """One column per MTZ against careless config 4 on our J.
+
+    The MTZs are on unrelated absolute scales (careless's F is about 1/100 of ours), so each is put on the
+    reference's by k = median(F_ref / F) over acentric reflections at 1.85-5 A, and its DANO and sigma(DANO) with it.
+    The correlations are over d < 5 A: DANO_calc carries no bulk solvent, which matters below that.
+    """
     ref = m.filter(pl.col("method") == REF_MERGED).select(
         "H", "K", "L", pl.col("Fp").alias("Fp_r"), pl.col("Fm").alias("Fm_r"), pl.col("sFp").alias("sFp_r"),
         pl.col("sFm").alias("sFm_r"))
     pal = figstyle.arm_colors(labels)
-    fig, axes = plt.subplots(4, len(labels), figsize=figstyle.figsize("full", aspect=0.8), layout="constrained",
-                             squeeze=False)
+    fig, axes = plt.subplots(len(labels), 4, figsize=figstyle.figsize("full", aspect=0.24 * len(labels)),
+                             layout="constrained", squeeze=False)
     for c, lab in enumerate(labels):
         t = m.filter(pl.col("method") == lab).join(ref, on=["H", "K", "L"]).drop_nans().drop_nulls()
-        ac = t.filter(~pl.col("centric"))
-        fp, fr = t["Fp"].to_numpy(), t["Fp_r"].to_numpy()
-        ok = (fp > 0) & (fr > 0)
-        ax = axes[0, c]
-        hist2d(ax, np.log10(fr[ok]), np.log10(fp[ok]), [0.0, 3.5], bins=80)
-        ax.set_title(lab, fontsize="small")
-        if c == 0:
-            ax.set_ylabel(r"$\log_{10} F$")
-        ax.set_xlabel(r"$\log_{10} F_\mathrm{ref}$")
+        t = t.filter((pl.col("Fp") > 0) & (pl.col("Fp_r") > 0))
+        base = t.filter(~pl.col("centric") & (pl.col("d") < 5) & (pl.col("d") > 1.85))
+        k = float(np.median(base["Fp_r"].to_numpy() / base["Fp"].to_numpy()))
+        dom = t.filter(pl.col("d") < 5)
+        ac = dom.filter(~pl.col("centric"))
+        fp, fr = k * t["Fp"].to_numpy(), t["Fp_r"].to_numpy()
+        lim = list(np.log10(np.percentile(fr, [0.5, 99.9])))
+        ax = axes[c, 0]
+        hist2d(ax, np.log10(fr), np.log10(fp), lim, bins=70)
+        ax.set_ylabel(lab.replace("_", " ") + "\n" + r"$\log_{10} kF$", fontsize="x-small")
+        if c == len(labels) - 1:
+            ax.set_xlabel(r"$\log_{10} F_\mathrm{ref}$")
 
-        do = (ac["Fp"] - ac["Fm"]).to_numpy()
+        do = k * (ac["Fp"] - ac["Fm"]).to_numpy()
         dr = (ac["Fp_r"] - ac["Fm_r"]).to_numpy()
         dc = ac["dano_c"].to_numpy()
-        lim = [-15.0, 15.0]
-        ax = axes[1, c]
-        hist2d(ax, dr, do, lim, bins=80)
-        ax.text(0.04, 0.94, f"r {np.corrcoef(do, dr)[0, 1]:.3f}", transform=ax.transAxes, va="top")
-        if c == 0:
-            ax.set_ylabel("DANO")
-        ax.set_xlabel(r"DANO$_\mathrm{ref}$")
+        ax = axes[c, 1]
+        lim = [-float(np.percentile(np.abs(dr), 99)), float(np.percentile(np.abs(dr), 99))]
+        hist2d(ax, dr, do, lim, bins=70)
+        r = float(np.corrcoef(do, dr)[0, 1])
+        ax.set_title(f"r {r:.3f}", fontsize="x-small")
+        if c == len(labels) - 1:
+            ax.set_xlabel(r"DANO$_\mathrm{ref}$")
+        ax.set_ylabel(r"$k\,$DANO")
 
-        ax = axes[2, c]
-        hist2d(ax, dc, do, [-6.0, 6.0], bins=80)
+        ax = axes[c, 2]
+        kc = float(np.median(base["Fp_r"].to_numpy() / base["Fc"].to_numpy()))
+        lim = [-float(np.percentile(np.abs(kc * dc), 99)), float(np.percentile(np.abs(kc * dc), 99))]
+        hist2d(ax, kc * dc, do, [3 * lim[0], 3 * lim[1]], bins=70)
         cc = float(np.corrcoef(do, dc)[0, 1])
-        slope = float((do * dc).sum() / (dc * dc).sum())
-        ax.text(0.04, 0.94, f"CC {cc:.3f}\nslope {slope:.2f}", transform=ax.transAxes, va="top")
-        if c == 0:
-            ax.set_ylabel("DANO")
-        ax.set_xlabel(r"DANO$_\mathrm{calc}$")
+        slope = float((do * dc).sum() / (dc * dc).sum()) / kc
+        ax.set_title(f"CC {cc:.3f}, slope {slope:.2f}", fontsize="x-small")
+        if c == len(labels) - 1:
+            ax.set_xlabel(r"DANO$_\mathrm{calc}$ (ref scale)")
+        ax.set_ylabel(r"$k\,$DANO")
 
-        sd = np.hypot(ac["sFp"].to_numpy(), ac["sFm"].to_numpy())
+        sd = k * np.hypot(ac["sFp"].to_numpy(), ac["sFm"].to_numpy())
         sr = np.hypot(ac["sFp_r"].to_numpy(), ac["sFm_r"].to_numpy())
         s2 = 1.0 / ac["d"].to_numpy() ** 2
-        ax = axes[3, c]
-        binned(ax, s2, sd / np.maximum(sr, 1e-9), np.quantile(s2, np.linspace(0, 1, 11)), pal[lab])
+        ax = axes[c, 3]
+        binned(ax, s2, sd / np.maximum(sr, 1e-12), np.quantile(s2, np.linspace(0, 1, 11)), pal[lab])
         ax.axhline(1.0, **figstyle.reference_style())
-        ax.set_yscale("log")
-        if c == 0:
-            ax.set_ylabel(r"$\sigma_\mathrm{DANO} / \sigma_\mathrm{DANO,ref}$")
-        ax.set_xlabel(r"$1/d^2$ (\AA$^{-2}$)")
-        logger.info("%-26s n=%d acentric %d  r(DANO, ref) %.3f  CC(DANO, calc) %.3f  slope %.2f  "
-                    "median sigma ratio %.2f", lab, t.height, ac.height, float(np.corrcoef(do, dr)[0, 1]), cc, slope,
-                    float(np.median(sd / np.maximum(sr, 1e-9))))
+        ax.set_ylim(0.0, 3.0)
+        if c == len(labels) - 1:
+            ax.set_xlabel(r"$1/d^2$")
+        ax.set_ylabel(r"$k\sigma / \sigma_\mathrm{ref}$")
+        logger.info("%-26s k %.4g  n=%d acentric(d<5) %d  r(DANO, ref) %.3f  CC(DANO, calc) %.3f  slope %.2f  "
+                    "median k sigma ratio %.2f", lab, k, t.height, ac.height, r, cc, slope,
+                    float(np.median(sd / np.maximum(sr, 1e-12))))
     figstyle.save(fig, out / f"arm_vs_careless_merged_{dataset}")
     plt.close(fig)
 
@@ -239,8 +251,9 @@ def main() -> None:
     obs_figure(obs, arms, dataset, a.out_dir)
 
     m = pl.read_csv(a.src / "merged.csv")
-    labels = [x for x in arms if x in set(m["method"].unique())] + sorted(
-        set(m["method"].unique()) - set(arms) - {REF_MERGED})
+    present = set(m["method"].unique())
+    labels = [x for x in arms if x in present] + [x for x in ("careless_scale_our_merge", "careless_laue")
+                                                   if x in present]
     merged_figure(m, labels, dataset, a.out_dir)
     shells_figure(pl.read_csv(a.src / "merged_shells.csv"), labels + [REF_MERGED], dataset, a.out_dir)
 
