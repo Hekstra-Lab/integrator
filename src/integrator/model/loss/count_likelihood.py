@@ -81,6 +81,17 @@ class CountLikelihood(nn.Module):
             Normal. Defaults to 1.0, which is the Poisson coupling and leaves
             every existing configuration bit-identical. Ignored unless
             `name == "normal"` and `variance == "coupled"`.
+        offset: An additive detector offset carrying no photons, in `rate`
+            units, for the `coupled` Normal: `Var = gain * max(rate - offset, 0)
+            + read_noise^2`. The mean is unchanged, because the background
+            absorbs the offset. Defaults to 0.0, which leaves every existing
+            configuration bit-identical. On SBGrid 1117 (Rayonix MX340-HS, raw
+            counts, no bias subtracted by dxtbx) the beamstop shadow reads
+            10.0 on every image checked, and background pixels at mean 10.3
+            have variance 1.5: without the offset a pixel at 11 counts would be
+            charged a signal variance of gain * 11 where the data show
+            gain * 1. Ignored unless `name == "normal"` and
+            `variance == "coupled"`.
         variance: `coupled` or `free`; the Normal variance model (see above).
         sigma_init: Initial sigma for the `free` Normal.
         learn_sigma: If True (default) the `free` Normal sigma is a learned
@@ -98,6 +109,7 @@ class CountLikelihood(nn.Module):
         learn_dispersion: bool = True,
         read_noise: float = 0.0,
         gain: float = 1.0,
+        offset: float = 0.0,
         variance: str = _COUPLED,
         sigma_init: float = 1.0,
         learn_sigma: bool = True,
@@ -146,6 +158,18 @@ class CountLikelihood(nn.Module):
             self.register_buffer(
                 "gain", torch.as_tensor(float(gain)), persistent=False
             )
+            if offset < 0.0:
+                raise ValueError(f"offset must be >= 0; got {offset}")
+            if offset > 0.0 and read_noise <= 0.0:
+                # with the offset subtracted, a pixel whose rate reaches the
+                # offset has no signal variance left; only read noise keeps
+                # its variance, and so its weight, finite
+                raise ValueError("offset needs read_noise > 0")
+            self.register_buffer(
+                "offset", torch.as_tensor(float(offset)), persistent=False
+            )
+            # a Python flag, so offset 0 takes exactly the old code path
+            self._has_offset = offset > 0.0
             if variance == _FREE:
                 raw_init = _inv_softplus(torch.tensor(float(sigma_init)))
                 if learn_sigma:
@@ -177,6 +201,7 @@ class CountLikelihood(nn.Module):
             return {
                 "normal_read_noise": self.read_noise.detach(),
                 "normal_gain": self.gain.detach(),
+                "normal_offset": self.offset.detach(),
             }
         return {}
 
@@ -200,10 +225,12 @@ class CountLikelihood(nn.Module):
             ).log_prob(target)
         else:  # NORMAL
             if self.variance == _COUPLED:
-                # Var = gain * rate + read_noise^2: a counting process of this
-                # gain plus Gaussian read noise. gain = 1 is the Poisson coupling.
+                # Var = gain * (rate - offset) + read_noise^2: a counting
+                # process of this gain over a photon-free offset, plus Gaussian
+                # read noise. gain = 1, offset = 0 is the Poisson coupling.
+                signal = (rate - self.offset).clamp_min(0.0) if self._has_offset else rate
                 std = (
-                    (self.gain * rate + self.read_noise**2)
+                    (self.gain * signal + self.read_noise**2)
                     .clamp_min(_VAR_FLOOR)
                     .sqrt()
                 )

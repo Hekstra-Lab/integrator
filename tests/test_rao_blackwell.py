@@ -319,3 +319,31 @@ def test_background_term_rejects_an_unknown_mode():
     with pytest.raises(ValueError, match="background_term must be"):
         rao_blackwellized_intensity(counts, mask, prof, bg,
                                     background_term="auto")
+
+
+def test_constant_pedestal_is_the_same_variance_as_a_shifted_floor():
+    """`pedestal="constant"` uses `Var = a (rate - v) + b`, which for `b > a v`
+    is exactly `pedestal="none"` with the floor `b - a v`; so the two exports
+    must agree to rounding."""
+    counts, mask, pi, _, b_true = _shoeboxes(n=48)
+    prof = pi.expand(5, 48, -1)
+    bg = torch.full((5, 48, 1), b_true + 10.0)
+    counts = counts + 10.0
+    a, b, v = 0.26, 4.0, 10.0
+    const = rao_blackwellized_intensity(counts, mask, prof, bg, noise_a=a,
+                                        noise_b=b, pedestal="constant",
+                                        pedestal_value=v)
+    shifted = rao_blackwellized_intensity(counts, mask, prof, bg, noise_a=a,
+                                          noise_b=b - a * v)
+    for k in ("i_rb", "var_rb", "var_rb_cond", "var_rb_profile"):
+        torch.testing.assert_close(const[k], shifted[k], rtol=1e-5, atol=1e-6)
+    assert (const["rb_pedestal"] == v).all()
+
+
+def test_constant_pedestal_needs_a_floor():
+    counts, mask, pi, _, b_true = _shoeboxes(n=8)
+    prof = pi.expand(2, 8, -1)
+    bg = torch.full((2, 8, 1), b_true)
+    with pytest.raises(ValueError, match="pedestal needs noise_b"):
+        rao_blackwellized_intensity(counts, mask, prof, bg,
+                                    pedestal="constant", pedestal_value=10.0)

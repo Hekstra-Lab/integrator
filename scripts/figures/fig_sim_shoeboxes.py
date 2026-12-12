@@ -130,8 +130,8 @@ def main() -> None:
     ap.add_argument("--src", default=str(SRC))
     ap.add_argument("--out", default=None, help="output name (default sim_shoeboxes_compare, or "
                                                 "sim_shoeboxes_same for a --same-reflections npz)")
-    a = ap.parse_args()
-    src = Path(a.src)
+    args = ap.parse_args()
+    src = Path(args.src)
     if not src.exists():
         raise SystemExit(f"{src} is missing; run dump_shoebox_examples.py on the cluster and copy it here")
     z = np.load(src)
@@ -139,7 +139,7 @@ def main() -> None:
     ncol = len(z["targets"])
     figstyle.use()
     if "same_reflections" in z.files and int(z["same_reflections"]):
-        draw_same(z, names, a.out or "sim_shoeboxes_same")
+        draw_same(z, names, args.out or "sim_shoeboxes_same")
         return
     fig, axes = plt.subplots(len(names), ncol, figsize=figstyle.figsize("full", aspect=len(names) / ncol * 1.32),
                              layout="constrained", squeeze=False)
@@ -161,7 +161,7 @@ def main() -> None:
             f"border {float(z[f'{n}_border_median']):.1f}, var/mean {float(z[f'{n}_border_var_over_mean']):.2f}",
             fontsize=5)
     OUT.mkdir(parents=True, exist_ok=True)
-    for p in figstyle.save(fig, OUT / (a.out or "sim_shoeboxes_compare")):
+    for p in figstyle.save(fig, OUT / (args.out or "sim_shoeboxes_compare")):
         print(p)
 
 

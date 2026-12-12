@@ -85,3 +85,45 @@ def test_1117_cell_trains_through_the_factory(real):
     dead = [n for n, p in m.named_parameters()
             if p.requires_grad and n.startswith(trained) and (p.grad is None or float(p.grad.abs().sum()) == 0)]
     assert not dead, dead
+
+
+DETNOISE = "dhfr_1117_2x2_svae_bg_learned_basis_detnoise.yaml"
+DETNOISE_KEYS = {
+    ("integrator", "args"): {"rb_noise_a": 0.26, "rb_noise_b": 1.5, "rb_pedestal": "constant",
+                             "rb_pedestal_value": 10.0},
+    ("loss", "args"): {"likelihood": "normal", "normal_variance": "coupled", "normal_gain": 0.26,
+                       "normal_read_noise": 1.2247, "normal_offset": 10.0},
+}
+
+
+def test_detnoise_cell_differs_from_its_poisson_cell_only_in_the_noise_model():
+    d = _load(REPO / "configs" / "poly" / DETNOISE)
+    p = _load(REPO / "configs" / "poly" / "dhfr_1117_2x2_svae_bg_learned_basis.yaml")
+    for (a, b), keys in DETNOISE_KEYS.items():
+        for k, v in keys.items():
+            assert d[a][b].pop(k) == v, k
+    assert d == p
+
+
+def test_detnoise_cell_trains_and_exports_through_the_factory():
+    torch.manual_seed(0)
+    cfg = _load(REPO / "configs" / "poly" / DETNOISE)
+    m = construct_integrator(cfg).train()
+    lik = m.loss.count_likelihood
+    assert lik.name == "normal" and float(lik.offset) == 10.0 and float(lik.gain) == pytest.approx(0.26)
+    batch = _poly_batch()
+    out = m._step(batch, step="train")
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    dead = [n for n, p in m.named_parameters()
+            if p.requires_grad and n.startswith(("encoders.", "surrogates.qp."))
+            and (p.grad is None or float(p.grad.abs().sum()) == 0)]
+    assert not dead, dead
+
+    m.eval()
+    m.predict_keys = ["i_rb", "var_rb", "rb_pedestal"]
+    assert m.rb_pedestal == "constant" and m.rb_pedestal_value == 10.0
+    with torch.inference_mode():
+        pred = m.predict_step(batch, 0)
+    assert torch.isfinite(pred["i_rb"]).all() and (pred["var_rb"] > 0).all()
+    assert (pred["rb_pedestal"] == 10.0).all()

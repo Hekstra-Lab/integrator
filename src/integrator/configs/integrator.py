@@ -32,7 +32,8 @@ class IntegratorCfg:
             carry their own background draw. `"fixed_bg"` charges once.
         rb_pedestal: `"per_reflection"` subtracts an additive offset carrying no
             photons, estimated from each shoebox's own background pixels, from the
-            rate before the variance is formed. Default `"none"` leaves the export
+            rate before the variance is formed; `"constant"` subtracts
+            `rb_pedestal_value` instead. Default `"none"` leaves the export
             as it was. See `rao_blackwellized_intensity`.
         rb_gate_half_signal: Signal photons at which the profile-uncertainty term of
             the Rao-Blackwellized sigma is half-weighted. `None` applies it in full.
@@ -270,7 +271,11 @@ class IntegratorCfg:
     rb_gate_half_signal: float | None = None
     rb_noise_a: float = 1.0
     rb_noise_b: float = 0.0
-    rb_pedestal: Literal["none", "per_reflection"] = "none"
+    rb_pedestal: Literal["none", "per_reflection", "constant"] = "none"
+    rb_pedestal_value: float = 0.0
+    """The offset subtracted under `rb_pedestal: constant`, in counts. A
+    detector constant rather than a per-shoebox estimate: 10.0 on SBGrid 1117,
+    the beamstop-shadow median on every image checked. Ignored otherwise."""
     rb_background_term: Literal["sample_bg", "fixed_bg"] = "sample_bg"
     rb_profile: Literal["samples", "mean"] = "samples"
     """Which profile the Rao-Blackwellized intensity `i_rb` is fitted with.

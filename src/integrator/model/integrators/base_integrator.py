@@ -176,6 +176,7 @@ class BaseIntegrator(ScatterLoggerMixin, pl.LightningModule):
         self.rb_noise_a = cfg.rb_noise_a
         self.rb_noise_b = cfg.rb_noise_b
         self.rb_pedestal = cfg.rb_pedestal
+        self.rb_pedestal_value = float(getattr(cfg, "rb_pedestal_value", 0.0))
         self.rb_background_term = cfg.rb_background_term
         self.rb_profile = getattr(cfg, "rb_profile", "samples")
         self.export_refine_steps = int(getattr(cfg, "export_refine_steps", 0))
@@ -675,6 +676,7 @@ class BaseIntegrator(ScatterLoggerMixin, pl.LightningModule):
             noise_a=getattr(self, "rb_noise_a", 1.0),
             noise_b=getattr(self, "rb_noise_b", 0.0),
             pedestal=getattr(self, "rb_pedestal", "none"),
+            pedestal_value=getattr(self, "rb_pedestal_value", 0.0),
             background_term=getattr(self, "rb_background_term", "sample_bg"),
         )
         rb = rao_blackwellized_intensity(forward_out["counts"], forward_out["mask"], zp, zbg, **kw)

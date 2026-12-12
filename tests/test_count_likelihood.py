@@ -251,3 +251,43 @@ def test_wilson_loss_negative_binomial_via_factory_kwargs():
     grad = loss.count_likelihood.raw_dispersion.grad
     assert grad is not None and torch.isfinite(grad).all()
     assert grad.abs().sum() > 0
+
+
+def test_normal_offset_zero_is_bit_identical(synthetic):
+    """`offset=0` must take the old code path exactly."""
+    rate, counts, mask = synthetic
+    base = CountLikelihood("normal", read_noise=0.5, gain=0.3)
+    same = CountLikelihood("normal", read_noise=0.5, gain=0.3, offset=0.0)
+    assert torch.equal(base.neg_ll(rate, counts, mask),
+                       same.neg_ll(rate, counts, mask))
+
+
+def test_normal_offset_matches_reference(synthetic):
+    """Var = gain * max(rate - offset, 0) + read_noise^2, mean unchanged."""
+    rate, counts, mask = synthetic
+    rate, counts = rate + 10.0, counts + 10.0
+    g, rn, off = 0.26, 1.2247, 10.0
+    lik = CountLikelihood("normal", read_noise=rn, gain=g, offset=off)
+    r = rate.clamp(min=1e-12)
+    std = (g * (r - off).clamp_min(0.0) + rn**2).sqrt()
+    ll = torch.distributions.Normal(r, std).log_prob(counts.unsqueeze(1))
+    ref = (-(torch.mean(ll, dim=1) * mask.squeeze(-1))).sum(1)
+    torch.testing.assert_close(lik.neg_ll(rate, counts, mask), ref)
+
+
+def test_normal_offset_below_the_offset_is_read_noise_only():
+    lik = CountLikelihood("normal", read_noise=1.0, gain=0.26, offset=10.0)
+    rate = torch.full((1, 1, 1), 8.0)
+    got = lik.neg_ll(rate, torch.full((1, 1), 8.0), torch.ones(1, 1, 1))
+    want = -torch.distributions.Normal(8.0, 1.0).log_prob(torch.tensor(8.0))
+    torch.testing.assert_close(got, want.reshape(1))
+
+
+def test_normal_offset_needs_read_noise_and_adds_no_state():
+    with pytest.raises(ValueError, match="offset needs read_noise"):
+        CountLikelihood("normal", gain=0.26, offset=10.0)
+    with pytest.raises(ValueError, match="offset must be"):
+        CountLikelihood("normal", read_noise=1.0, offset=-1.0)
+    lik = CountLikelihood("normal", read_noise=1.0, gain=0.26, offset=10.0)
+    assert lik.state_dict() == {}
+    assert float(lik.diagnostics()["normal_offset"]) == 10.0

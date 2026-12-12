@@ -72,6 +72,7 @@ def rao_blackwellized_intensity(
     noise_b: float = 0.0,
     pedestal: str = "none",
     pedestal_frac: float = 0.5,
+    pedestal_value: float = 0.0,
     background_term: str = "sample_bg",
 ) -> dict[str, Tensor]:
     """Profile-fit intensity with the profile's own uncertainty propagated into sigma.
@@ -129,6 +130,9 @@ def rao_blackwellized_intensity(
             spread 0.46 against a counting floor of 0.17, so it is not constant
             and a single global value leaves about 29% error where this leaves
             about 12%.
+        pedestal_value: The offset for `pedestal="constant"`: one detector
+            constant measured once, e.g. 10.0 counts on SBGrid 1117, read in the
+            beamstop shadow of every image checked. Ignored otherwise.
         pedestal_frac: Fraction of the valid pixels, taken from the lowest mean
             profile, used as the background sample for `c0`. Profile rather than
             geometry, because this function sees flat arrays and not the
@@ -179,9 +183,12 @@ def rao_blackwellized_intensity(
         c0 = (mu_b - var_b).clamp_min(0.0)
     elif pedestal == "none":
         c0 = torch.zeros_like(c[:, :1])
+    elif pedestal == "constant":
+        c0 = torch.full_like(c[:, :1], float(pedestal_value))
     else:
         raise ValueError(
-            f"pedestal must be 'none' or 'per_reflection'; got {pedestal!r}"
+            "pedestal must be 'none', 'per_reflection' or 'constant'; "
+            f"got {pedestal!r}"
         )
 
     # A variance that reaches the clamp is a weight of 1/eps, which hands
