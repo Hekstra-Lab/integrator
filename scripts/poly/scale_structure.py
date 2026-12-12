@@ -40,12 +40,19 @@ def codes(x: np.ndarray) -> tuple[np.ndarray, int]:
     return inv.ravel(), int(inv.max()) + 1
 
 
-def group_fit(res: np.ndarray, g: np.ndarray, n: int) -> np.ndarray:
-    return np.bincount(g, weights=res, minlength=n) / np.maximum(np.bincount(g, minlength=n), 1)
+def group_fit(res: np.ndarray, g: np.ndarray, n: int, w: np.ndarray | None = None) -> np.ndarray:
+    if w is None:
+        return np.bincount(g, weights=res, minlength=n) / np.maximum(np.bincount(g, minlength=n), 1)
+    return np.bincount(g, weights=w * res, minlength=n) / np.maximum(np.bincount(g, weights=w, minlength=n), 1)
 
 
-def backfit(y: np.ndarray, groups: dict, covs: np.ndarray | None, iters: int = 60, tol: float = 1e-7):
-    """Additive model y = sum_k f_k[group_k] + covs @ beta, by backfitting. Returns (fitted, coefficients)."""
+def backfit(y: np.ndarray, groups: dict, covs: np.ndarray | None, iters: int = 60, tol: float = 1e-7,
+            w: np.ndarray | None = None):
+    """Additive model y = sum_k f_k[group_k] + covs @ beta, by backfitting. Returns (fitted, coefficients).
+
+    `w` (0/1) marks the observations the fit may use; the fitted values are returned for all of them, so a
+    held-out observation's residual is scored against groups estimated without it.
+    """
     coef = {k: np.zeros(n) for k, (_, n) in groups.items()}
     beta = np.zeros(0 if covs is None else covs.shape[1])
     fit = np.zeros_like(y)
@@ -53,13 +60,14 @@ def backfit(y: np.ndarray, groups: dict, covs: np.ndarray | None, iters: int = 6
     for _ in range(iters):
         for k, (g, n) in groups.items():
             old = coef[k][g]
-            coef[k] = group_fit(y - fit + old, g, n)  # group means of the residual with block k left out
+            coef[k] = group_fit(y - fit + old, g, n, w)  # group means of the residual with block k left out
             fit = fit - old + coef[k][g]
         if covs is not None:
             old = covs @ beta
-            beta = np.linalg.lstsq(covs, y - fit + old, rcond=None)[0]
+            sel = slice(None) if w is None else w > 0
+            beta = np.linalg.lstsq(covs[sel], (y - fit + old)[sel], rcond=None)[0]
             fit = fit - old + covs @ beta
-        rss = float(np.mean((y - fit) ** 2))
+        rss = float(np.mean((y - fit) ** 2 if w is None else w * (y - fit) ** 2))
         if prev - rss < tol * max(rss, 1e-12):
             break
         prev = rss
@@ -75,6 +83,10 @@ def main() -> None:
     ap.add_argument("--det-bins", type=int, default=24)
     ap.add_argument("--abs-bins", type=int, default=4)
     ap.add_argument("--lambda-step", type=float, default=0.005)
+    ap.add_argument("--holdout", type=float, default=0.0,
+                    help="fraction of observations left out of every fit and scored as sd_resid_holdout, so a "
+                         "fine grid's gain can be told from overfitting (0, the default, fits on all)")
+    ap.add_argument("--full-only", action="store_true", help="fit only R and the full model")
     ap.add_argument("--write-fit", type=Path, default=None,
                     help="directory: per scale, fit_<label>.csv with refl_ids, the full model's structured part "
                          "exp(g + w + pol + D + A) as scale_fit (the per-reflection term r is left out: it differs "
@@ -108,6 +120,12 @@ def main() -> None:
         blocks = {"R": (r, nr), "g": (im, ni), "w": (lb, nl), "D": (db, nd), "A": (ab, na)}
         models = [("R",), ("R", "g"), ("R", "w"), ("R", "pol"), ("R", "D"), ("R", "g", "w"), ("R", "g", "w", "pol"),
                   ("R", "g", "w", "pol", "D"), ("R", "g", "w", "pol", "D", "A")]
+        if a.full_only:
+            models = [models[0], models[-1]]
+        wt = None
+        if a.holdout > 0:
+            wt = (np.random.default_rng(0).random(len(lam)) >= a.holdout).astype(float)
+        ho = None if wt is None else wt == 0
         for col, label in (("scale", arm), ("Scale", "careless")):
             if col == "Scale" and done_careless:
                 continue
@@ -115,17 +133,23 @@ def main() -> None:
             base = None
             for m in models:
                 groups = {k: blocks[k] for k in m if k != "pol"}
-                fit, coef, beta = backfit(v, groups, covs if "pol" in m else None)
+                fit, coef, beta = backfit(v, groups, covs if "pol" in m else None, w=wt)
                 res = v - fit
                 if m == ("R",):
                     base = float(np.var(res))
+                    base_ho = None if ho is None else float(np.var(res[ho]))
                 rows.append({"arm": arm, "scale": label, "model": "+".join(m), "n_obs": len(v),
                              "var_within": base, "r2_within": 1 - float(np.var(res)) / base,
                              "sd_resid": float(np.std(res)),
+                             "abs_bins": a.abs_bins,
+                             "sd_resid_holdout": None if ho is None else float(np.std(res[ho])),
+                             "r2_within_holdout": None if ho is None else 1 - float(np.var(res[ho])) / base_ho,
                              "pol_c2": float(beta[0]) if len(beta) else None,
                              "pol_s2": float(beta[1]) if len(beta) else None})
                 print(f"{label:10s} {'+'.join(m):18s} r2_within {rows[-1]['r2_within']:.3f}  sd_resid "
-                      f"{rows[-1]['sd_resid']:.3f}" + (f"  pol c2 {beta[0]:+.3f} s2 {beta[1]:+.3f}" if len(beta)
+                      f"{rows[-1]['sd_resid']:.3f}"
+                      + ("" if ho is None else f"  held-out sd {rows[-1]['sd_resid_holdout']:.3f} r2 "
+                                               f"{rows[-1]['r2_within_holdout']:.3f}") + (f"  pol c2 {beta[0]:+.3f} s2 {beta[1]:+.3f}" if len(beta)
                                                          else ""), flush=True)
             if a.write_fit:
                 a.write_fit.mkdir(parents=True, exist_ok=True)
