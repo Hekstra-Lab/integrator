@@ -23,6 +23,9 @@ PAIRS = {  # 1117 cell -> its sim cell
     "dhfr_1117_2x2_hierarchical_learned_basis.yaml": "mos010_2x2_hierarchical_learned_basis.yaml",
     "dhfr_1117_2x2_hierarchical_streak_pose.yaml": "mos010_2x2_hierarchical_streak_pose.yaml",
 }
+# The same cells on the reflection list of the laue-dials serial DHFR tutorial (laue_dials_tutorial_dials329).
+TUT = {k.replace("dhfr_1117_2x2_", "dhfr_1117_tut_2x2_"): v for k, v in PAIRS.items()}
+SETS = {"main": PAIRS, "tutorial": TUT}
 DATASET_KEYS = {
     ("loss", "args"): ("beam_center", "lambda_min", "lambda_max", "init_G", "init_B"),
     ("surrogates", "qp", "args"): ("beam_center", "lambda_min", "lambda_max"),
@@ -36,6 +39,15 @@ def _load(path):
     return yaml.safe_load(path.read_text())
 
 
+def test_tutorial_cells_differ_from_the_main_cells_only_in_dataset_values():
+    for tut in [*TUT, DETNOISE.replace("dhfr_1117_2x2_", "dhfr_1117_tut_2x2_")]:
+        old = tut.replace("dhfr_1117_tut_2x2_", "dhfr_1117_2x2_")
+        t, o = (_load(REPO / "configs" / "poly" / f) for f in (tut, old))
+        assert _strip_dataset_keys(t) == _strip_dataset_keys(o), tut
+        assert t["data_loader"]["args"]["data_dir"].endswith("dhfr_1117/shoeboxes_25_tutorial")
+        assert t["loss"]["args"]["init_G"] == 1212.1 and t["loss"]["args"]["lambda_min"] == 0.96
+
+
 def _strip_dataset_keys(cfg):
     cfg = copy.deepcopy(cfg)
     for where, keys in DATASET_KEYS.items():
@@ -47,7 +59,7 @@ def _strip_dataset_keys(cfg):
     return cfg
 
 
-@pytest.mark.parametrize("real,sim", PAIRS.items())
+@pytest.mark.parametrize("real,sim", [*PAIRS.items(), *TUT.items()])
 def test_1117_cell_differs_from_its_sim_cell_only_in_dataset_values(real, sim):
     r = _load(REPO / "configs" / "poly" / real)
     s = _load(REPO / "configs" / "sim_truth" / sim)
@@ -55,8 +67,9 @@ def test_1117_cell_differs_from_its_sim_cell_only_in_dataset_values(real, sim):
     assert r["data_loader"]["args"]["data_dir"] == r["data_loader"]["args"]["shoebox_file_names"]["data_dir"]
 
 
-def test_1117_cells_share_every_dataset_value():
-    cfgs = [_load(REPO / "configs" / "poly" / c) for c in PAIRS]
+@pytest.mark.parametrize("which", SETS)
+def test_1117_cells_share_every_dataset_value(which):
+    cfgs = [_load(REPO / "configs" / "poly" / c) for c in SETS[which]]
     for where, keys in DATASET_KEYS.items():
         for k in keys:
             vals = []
@@ -74,7 +87,7 @@ def _poly_batch():
     return counts, sb.squeeze(-1), mask.squeeze(-1), md
 
 
-@pytest.mark.parametrize("real", PAIRS)
+@pytest.mark.parametrize("real", [*PAIRS, *TUT])
 def test_1117_cell_trains_through_the_factory(real):
     torch.manual_seed(0)
     m = construct_integrator(_load(REPO / "configs" / "poly" / real)).train()
@@ -96,18 +109,20 @@ DETNOISE_KEYS = {
 }
 
 
-def test_detnoise_cell_differs_from_its_poisson_cell_only_in_the_noise_model():
-    d = _load(REPO / "configs" / "poly" / DETNOISE)
-    p = _load(REPO / "configs" / "poly" / "dhfr_1117_2x2_svae_bg_learned_basis.yaml")
+@pytest.mark.parametrize("prefix", ["dhfr_1117_2x2_", "dhfr_1117_tut_2x2_"])
+def test_detnoise_cell_differs_from_its_poisson_cell_only_in_the_noise_model(prefix):
+    d = _load(REPO / "configs" / "poly" / DETNOISE.replace("dhfr_1117_2x2_", prefix))
+    p = _load(REPO / "configs" / "poly" / f"{prefix}svae_bg_learned_basis.yaml")
     for (a, b), keys in DETNOISE_KEYS.items():
         for k, v in keys.items():
             assert d[a][b].pop(k) == v, k
     assert d == p
 
 
-def test_detnoise_cell_trains_and_exports_through_the_factory():
+@pytest.mark.parametrize("prefix", ["dhfr_1117_2x2_", "dhfr_1117_tut_2x2_"])
+def test_detnoise_cell_trains_and_exports_through_the_factory(prefix):
     torch.manual_seed(0)
-    cfg = _load(REPO / "configs" / "poly" / DETNOISE)
+    cfg = _load(REPO / "configs" / "poly" / DETNOISE.replace("dhfr_1117_2x2_", prefix))
     m = construct_integrator(cfg).train()
     lik = m.loss.count_likelihood
     assert lik.name == "normal" and float(lik.offset) == 10.0 and float(lik.gain) == pytest.approx(0.26)
