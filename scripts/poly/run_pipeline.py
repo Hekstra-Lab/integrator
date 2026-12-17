@@ -166,6 +166,12 @@ def parse_args():
              "export. Off by default.",
     )
     p.add_argument(
+        "--merged-rb-lorentz-d2", action="store_true",
+        help="with --merged-export rb: merge J / (s d^2), the scale times the d^2 of the Laue "
+             "Lorentz factor (pred.py --merged-rb-lorentz-d2), written as merged_rb[...]_d2.mtz "
+             "and scored in merged_score_rb[...]_d2, beside the export without it. Off by default.",
+    )
+    p.add_argument(
         "--merged-rb-obs", action="store_true",
         help="with --merged-export rb: also write the rb export's per-observation fit "
              "(pred.py --write-merged-rb-obs) as <rb_name>.obs.csv beside the MTZ. With "
@@ -908,15 +914,17 @@ def run_merged_model(cfg, run_dir: Path, steps, args) -> None:
         rb = getattr(args, "merged_export", "posterior") == "rb"
         dof = getattr(args, "merged_rb_student_t_dof", None) if rb else None
         smin = getattr(args, "merged_rb_min_scale_frac", None) if rb else None
+        d2 = bool(getattr(args, "merged_rb_lorentz_d2", False)) and rb
         rb_name = ("merged_rb" + (f"_t{dof:g}" if dof is not None else "")
-                   + (f"_s{smin:g}" if smin is not None else ""))
+                   + (f"_s{smin:g}" if smin is not None else "") + ("_d2" if d2 else ""))
         mtz = pred_dir / f"epoch_{e:04d}" / (f"{rb_name}.mtz" if rb else "merged.mtz")
         if "predict" in steps:
             cmd = (f"python -m integrator.cli.pred -v --run-dir {run_dir} --ckpt {ckpt} "
                    f"--write-merged-mtz merged.mtz" + (f" --write-merged-rb-mtz {rb_name}.mtz" if rb else "")
                    + (f" --merged-rb-student-t-dof {dof:g} --write-merged-rb-obs" if dof is not None else "")
                    + (" --write-merged-rb-obs" if rb and dof is None and getattr(args, "merged_rb_obs", False) else "")
-                   + (f" --merged-rb-min-scale-frac {smin:g}" if smin is not None else ""))
+                   + (f" --merged-rb-min-scale-frac {smin:g}" if smin is not None else "")
+                   + (" --merged-rb-lorentz-d2" if d2 else ""))
             run(in_env(cmd, pcfg.get("env")), dry=args.dry_run)
         work = mtz.parent / (rb_name.replace("merged_rb", "merged_score_rb") if rb else "merged_score")
         merged = work / "merged_0.mtz"

@@ -205,6 +205,7 @@ class MergedRB:
     obs_table: dict[str, np.ndarray] | None = None  # per observation, with return_obs
     student_t_dof: float | None = None
     min_scale_frac: float | None = None
+    lorentz_d2: bool = False
 
 
 def merge(
@@ -219,6 +220,7 @@ def merge(
     return_obs: bool = False,
     student_t_dof: float | None = None,
     min_scale_frac: float | None = None,
+    lorentz_d2: bool = False,
 ) -> MergedRB:
     """Iterate weights, eta and the GLS merge from the model's own E[I_h].
 
@@ -237,6 +239,15 @@ def merge(
     `min_scale_frac` (default None: every observation) leaves out observations with
     scale below that fraction of the median scale; `n_obs` and `obs_table` then count
     and list only the observations kept.
+
+    `lorentz_d2` (default False) merges J / (s d^2) in place of J / s: the scale times the
+    d^2 of the Laue Lorentz factor lambda^4 / (2 sin^2 theta) = 2 lambda^2 d^2, divided by its
+    mean over the observations kept. That factor is constant within a reflection, so the
+    likelihood cannot tell it from I_h, and on hewl_1118 (`_enc`, poly_66452301) the merged I
+    carried it: over 1.8-3.4 A, I / |F_calc|^2 went as d^1.99. Merging J / (s d^2) from that
+    run's observation table gave R-free 0.1649 against 0.1776 and a mean anomalous peak of 9.62
+    against 7.35. `x_init` is divided by the same factor at each reflection's mean d. Applied
+    after `min_scale_frac`, which still compares the model's own scale.
     """
     if student_t_dof is not None and not student_t_dof > 0:
         raise ValueError("student_t_dof must be positive")
@@ -252,6 +263,14 @@ def merge(
     if n_iter < 1:
         raise ValueError("n_iter must be at least 1")
     g = obs["asu_id"].cpu().numpy().astype(np.int64)
+    if lorentz_d2:
+        d2 = obs["d"].double().pow(2)
+        f = d2 / d2.mean()
+        obs = dict(obs, scale=(obs["scale"].double() * f).to(obs["scale"].dtype))
+        n_g = np.bincount(g, minlength=n_hkl)
+        f_h = np.bincount(g, weights=f.cpu().numpy(), minlength=n_hkl) / np.maximum(n_g, 1)
+        x_init = np.where(n_g > 0, np.asarray(x_init, dtype=np.float64) / np.where(n_g > 0, f_h, 1.0),
+                          np.asarray(x_init, dtype=np.float64))
     inv_d2 = 1.0 / np.square(obs["d"].cpu().numpy().astype(np.float64))
     edges = np.quantile(inv_d2, np.linspace(0, 1, n_shells + 1))
     shell = np.clip(np.searchsorted(edges, inv_d2, side="right") - 1, 0, n_shells - 1)
@@ -299,7 +318,7 @@ def merge(
         if student_t_dof is not None:
             table["u"] = u
     return MergedRB(I=x, sigI=sig, n_obs=n_obs, eta=eta, shell_edges=edges, obs_table=table,
-                    student_t_dof=student_t_dof, min_scale_frac=min_scale_frac)
+                    student_t_dof=student_t_dof, min_scale_frac=min_scale_frac, lorentz_d2=lorentz_d2)
 
 
 @torch.no_grad()

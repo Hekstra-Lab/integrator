@@ -204,3 +204,24 @@ def test_min_scale_frac_leaves_out_shadowed_observations_and_is_off_by_default()
     assert np.abs(plain.I - ref.I).max() > np.abs(cut.I - ref.I).max()
     with pytest.raises(ValueError):
         merge(obs, len(I), x_init=I, min_scale_frac=0.0)
+
+
+def test_lorentz_d2_divides_the_d2_the_scale_left_in_i_h_and_is_off_by_default():
+    obs, I = _simulate(n_hkl=300, seed=11)
+    d2 = obs["d"].double().pow(2)
+    f = (d2 / d2.mean()).float()
+    # a model scale missing the d^2 of the Lorentz factor: the counts were made with s_true
+    missing = {**obs, "scale": obs["scale"] / f}
+    plain = merge(missing, len(I), x_init=I.copy(), n_iter=2, n_shells=4)
+    off = merge(missing, len(I), x_init=I.copy(), n_iter=2, n_shells=4, lorentz_d2=False)
+    np.testing.assert_array_equal(plain.I, off.I)
+    d_h = obs["d"].numpy()[:: len(obs["d"]) // len(I)]
+    f_h = d_h**2 / float(d2.mean())
+    # without it the merged I carries the factor ...
+    np.testing.assert_allclose(np.median(plain.I / (I * f_h)), 1.0, atol=0.05)
+    # ... and with it the merge is the merge on the full scale
+    fixed = merge(missing, len(I), x_init=I * f_h, n_iter=2, n_shells=4, lorentz_d2=True, return_obs=True)
+    ref = merge(obs, len(I), x_init=I.copy(), n_iter=2, n_shells=4)
+    np.testing.assert_allclose(fixed.I, ref.I, rtol=1e-4)
+    assert fixed.lorentz_d2
+    np.testing.assert_allclose(fixed.obs_table["scale"], obs["scale"].numpy(), rtol=1e-5)
