@@ -1,0 +1,93 @@
+data_manager {
+  miller_array {
+    file = "/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/dmin_2_SQRT_full_test9_normal_qi_p13defect8_merge/PREDICTED_merge_sqrt_full_test9_normal_qi_p13defect8_dmin2_with_rfree.mtz"
+    labels {
+      name = "Iobs,SIGIobs"
+      array_type = unknown amplitude bool complex hendrickson_lattman integer *intensity nonsense
+    }
+    user_selected_labels = "Iobs,SIGIobs"
+  }
+
+  miller_array {
+    file = "/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/dmin_2_SQRT_full_test9_normal_qi_p13defect8_merge/PREDICTED_merge_sqrt_full_test9_normal_qi_p13defect8_dmin2_with_rfree.mtz"
+    labels {
+      name = "FreeR_flag"
+      array_type = unknown amplitude bool complex hendrickson_lattman *integer intensity nonsense
+    }
+    user_selected_labels = "FreeR_flag"
+  }
+
+  fmodel {
+    xray_data {
+      french_wilson_scale = False
+    }
+  }
+
+  default_miller_array = "/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/dmin_2_SQRT_full_test9_normal_qi_p13defect8_merge/PREDICTED_merge_sqrt_full_test9_normal_qi_p13defect8_dmin2_with_rfree.mtz"
+
+  model {
+    file = "/sdf/data/lcls/ds/mfx/mfx101555026/results/offline/datasets/ClCRY4_wt_1us_74mJcm2_ellipse/processing/v01_new_defaults/diffmaps/dimple_dark/final.pdb"
+  }
+
+  default_model = "/sdf/data/lcls/ds/mfx/mfx101555026/results/offline/datasets/ClCRY4_wt_1us_74mJcm2_ellipse/processing/v01_new_defaults/diffmaps/dimple_dark/final.pdb"
+}
+
+refinement {
+  crystal_symmetry {
+    unit_cell = 53.613 86.472 139.959 90 90 90
+    space_group = P 21 21 21
+  }
+
+  output {
+    write_def_file = False
+  }
+
+  electron_density_maps {
+    map_coefficients {
+      map_type = 2mFo-DFc
+      mtz_label_amplitudes = 2FOFCWT
+      mtz_label_phases = PH2FOFCWT
+      fill_missing_f_obs = True
+    }
+
+    map_coefficients {
+      map_type = 2mFo-DFc
+      mtz_label_amplitudes = 2FOFCWT_no_fill
+      mtz_label_phases = PH2FOFCWT_no_fill
+    }
+
+    map_coefficients {
+      map_type = mFo-DFc
+      mtz_label_amplitudes = FOFCWT
+      mtz_label_phases = PHFOFCWT
+    }
+
+    map_coefficients {
+      map_type = anomalous
+      mtz_label_amplitudes = ANOM
+      mtz_label_phases = PHANOM
+    }
+  }
+
+  refine {
+    strategy = individual_sites individual_sites_real_space *rigid_body *individual_adp group_adp tls occupancies group_anomalous den
+  }
+
+  main {
+    number_of_macro_cycles = 5
+  }
+
+  modify_start_model {
+    modify {
+      adp {
+        atom_selection = """All"""
+        set_b_iso = 20.0
+      }
+    }
+  }
+}
+
+output {
+  prefix = "/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/phenix_results/sqrt_full_test9_normal_qi_p13defect8_dmin2/2026_refine"
+  serial = 1
+}

@@ -1,0 +1,160 @@
+mode: monochromatic
+
+integrator:
+  name: hierarchical
+  args:
+    encoder_out: 32
+    mc_samples: 20
+
+    data_dim: 2d
+    d: 1
+    h: 25
+    w: 25
+
+    predict_keys:
+      - refl_ids
+      - is_test
+
+      - qi_mean
+      - qi_var
+
+      - qp_mean
+
+      - qbg_mean
+      - qbg_var
+
+      - intensity.sum.value
+      - intensity.sum.variance
+
+      - d
+      - H
+      - K
+      - L
+
+      - image_id
+      - image_num
+      - reflection_id
+      - source_refl
+      - source_expt
+
+optimizer:
+  lr: 0.001
+  weight_decay: 0.0
+
+# Chunked loader:
+# - train/validation split was created during preprocessing
+# - transform was applied during preprocessing
+# - filtering was applied during preprocessing
+# - file locations and metadata columns are read from manifest.yaml
+data_loader:
+  name: chunked_rotation_data
+  args:
+    chunk_dir: /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/mfx_shoebox_allruns_269_289_no275_024_rg101/chunks_sqrt_squareplus
+    batch_size: 2048
+    num_workers: 18
+
+# Per-image Wilson B/G frozen at the known-good GLOBAL scalar fixed point:
+# - image_level_wilson: true   enables one nn.Embedding per image for B and G
+#                               (same per-image machinery as the degraded
+#                               mfx_chunked_sqrt_squareplus_cctbx_fixed_BG.yaml
+#                               run)
+# - wilson_bg_init is intentionally NOT set (no "cctbx" key here) — this
+#   disables the per-image OLS fit entirely. B/G are NEVER read from cctbx
+#   intensities or from wilson_bg_running_sums.npy in this config.
+# - init_log_B / init_log_G    every image's embedding row is initialized to
+#                               this SAME constant via nn.init.constant_
+#                               (monochromatic_wilson_loss.py). These are the
+#                               final wilson/B_mean, wilson/G_mean values from
+#                               the known-good trainable-scalar run
+#                               run_20260805-183129_a8b9 (mfx_chunked_
+#                               sqrt_squareplus_global_BG.yaml). Because B, G
+#                               are large here, softplus_inverse(x) ~= x to
+#                               float32 precision, so these constants can be
+#                               passed directly.
+# - wilson_bg_trainable: false freezes B/G embeddings after initialization;
+#                               they receive no gradient updates during
+#                               training (requires_grad_(False)).
+#
+# Purpose: isolate whether the per-image Wilson B/G ESTIMATOR (vs. the
+# per-image embedding machinery itself) is responsible for the degraded
+# result seen with mfx_chunked_sqrt_squareplus_cctbx_fixed_BG.yaml.
+loss:
+  name: monochromatic_wilson
+  args:
+    image_level_wilson: true
+    wilson_bg_trainable: false
+
+    init_log_B: 28.679798126220703
+    init_log_G: 1368.2764892578125
+
+    observation_likelihood: normal
+    init_obs_scale: 10.0
+
+    n_bins: 1
+    lp_correction: false
+
+
+trainer:
+  max_epochs: 25
+  accelerator: gpu
+  devices: 1
+  gradient_clip_val: 1.0
+  check_val_every_n_epoch: 1
+
+checkpoint:
+  save_top_k: -1
+  every_n_epochs: 1
+
+encoders:
+  - name: profile_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+      input_shape:
+        - 25
+        - 25
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+surrogates:
+  qp:
+    name: learned_basis_profile
+    args:
+      latent_dim: 12
+      init_std: 0.5
+      prior_scale: 3.0
+      input_dim: 32
+      output_dim: 625
+
+  qbg:
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      eps: 1.0e-06
+      k_min: 0.01
+      in_features: 32
+
+  qi:
+    name: foldednormal
+    args:
+      eps: 1.0e-06
+      scale_min: 1.0e-04
+      in_features: 32

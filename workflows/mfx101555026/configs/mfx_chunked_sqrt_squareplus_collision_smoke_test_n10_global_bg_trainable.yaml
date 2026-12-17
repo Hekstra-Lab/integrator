@@ -1,0 +1,278 @@
+# n10 collision smoke-test config -- TEST 4: global-constant B/G
+# initialization (B=20, G=1000 for every image), trainable
+# (diagnostic, NOT production)
+#
+# Purpose:
+#   Controlled follow-up to Test 1 (cctbx-fit B/G, frozen, FoldedNormal
+#   qi -- collapsed, best ELBO of the series), Test 2 (cctbx-fit B/G,
+#   TRAINABLE, FoldedNormal qi -- collapse got WORSE, B/G barely moved
+#   <0.3% relative, worst ELBO of the series), and Test 3 (cctbx-fit
+#   B/G, frozen, GAMMA qi -- partial improvement on some metrics, still
+#   collapsed, ELBO between Test 1 and Test 2). All three tests showed
+#   the SAME qualitative failure (qi_mean collapses to a narrow,
+#   largely uninformative band, anti-correlated with true
+#   intensity.sum.value at the resolution/outlier extremes) regardless
+#   of which qi surrogate family or B/G-trainable setting was used --
+#   see notes/n10_qi_mean_parquet_evidence_diagnosis.txt,
+#   notes/n10_test2_bg_trainable_evidence_diagnosis.txt, and
+#   notes/n10_test3_gamma_qi_evidence_diagnosis.txt for the full
+#   evidence trail. Both Test 2 and Test 3 ELBOs were WORSE than Test
+#   1's, arguing against both "B/G should be trainable" and "qi should
+#   use Gamma's exact KL" as the fix.
+#
+#   TEST 4 isolates a THIRD, previously-untested variable: whether the
+#   CCTBX-DERIVED B/G INITIALIZATION ITSELF (as opposed to its
+#   trainability) is contributing to the collapse -- e.g. by anchoring
+#   qi/qbg's posteriors too strongly to a per-image prior that is
+#   already "baked in" from a potentially noisy per-image OLS fit on
+#   very few reflections (as few as ~41-141 reflections per image in
+#   this 10-frame dataset). This test REMOVES the cctbx-derived
+#   per-image differentiation entirely and starts every image from the
+#   SAME scalar initialization (B=20, G=1000), while allowing those
+#   per-image embeddings to learn freely from the data via gradient
+#   descent -- i.e. no cctbx information is injected into B/G at all;
+#   the model must learn each image's (B, G) purely from its own
+#   pixel-likelihood gradient.
+#
+#   The ONLY functional change from Test 1 is in loss.args:
+#
+#       wilson_bg_init: cctbx   ->  null
+#       wilson_bg_trainable: false  ->  true
+#
+#   init_log_B: 20.0 and init_log_G: 1000.0 are UNCHANGED from Test 1 in
+#   the YAML text, but their ROLE changes completely: in Test 1 (and
+#   Test 2/3) these two keys are DEAD CONFIG (silently overwritten by
+#   the cctbx-fit values the moment wilson_bg_init_path is not None --
+#   monochromatic_wilson_loss.py:74-97, "ADDITION A"). In Test 4, with
+#   wilson_bg_init: null, that override block is SKIPPED entirely
+#   (confirmed via src/integrator/utils/factory_utils.py:488-510: the
+#   "cctbx" branch requires wilson_bg_init == "cctbx" exactly, so
+#   wilson_bg_init: null routes wilson_bg_init_path=None into the loss
+#   constructor), so these two keys become LIVE for the first time in
+#   this diagnostic series: they set the scalar constant that EVERY
+#   per-image nn.Embedding row is initialized to
+#   (monochromatic_wilson_loss.py:64-71), before any cctbx information
+#   or gradient update is applied.
+#
+#   Verified numerically (softplus(20.0)=20.0, softplus(1000.0)=1000.0,
+#   to within floating-point precision -- softplus saturates to the
+#   identity for large positive inputs) that EVERY image starts from
+#   the exact effective values B=20.0, G=1000.0 at epoch 0, with
+#   b_min=0.0 (unoverridden default, same as Tests 1-3).
+#
+#   qi surrogate is reverted to Test 1's foldednormal (NOT Test 3's
+#   gamma) -- this test isolates ONLY the B/G-initialization-source
+#   variable (cctbx-fit vs global-constant), independent of the
+#   already-tested qi-surrogate-family variable (Test 3) and the
+#   already-tested B/G-trainable-with-cctbx-init variable (Test 2).
+#
+#   Everything else is identical to Test 1: same 10 collision-
+#   containing physical frames, same corrected image_id, same
+#   preprocessed sqrt_squareplus chunks (same chunk_dir, same manifest,
+#   same train/val split baked in at preprocessing time), same model
+#   architecture (encoders, qp/qbg/qi surrogates), same optimizer, same
+#   batch size, same 25 epochs.
+#
+# Template:
+#   mfx_chunked_sqrt_squareplus_collision_smoke_test_n10.yaml (Test 1,
+#   this diagnostic series) -- which itself was templated verbatim from
+#   the production config mfx_chunked_sqrt_squareplus_cctbx_fixed_BG.yaml
+#   except for chunk_dir.
+#
+# Dataset (UNCHANGED from Tests 1-3, read-only, already produced +
+# verified by run_collision_smoke_test_n10.sbatch):
+#   /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/
+#     small_data_diagnostic/collision_shoeboxes_n10/chunks
+#
+# Prerequisite:
+#   wilson_bg_running_sums.npy is NOT read by this test (wilson_bg_init:
+#   null skips the file-loading branch in factory_utils.py:491 entirely
+#   -- confirmed the "cctbx" string check gates that whole block). The
+#   file may still exist in chunk_dir (shared, read-only, from Tests
+#   1-3) but is simply ignored here. fit_wilson_bg_from_chunks(cfg) in
+#   train.py:338 also early-returns without doing anything for this
+#   config, since its own guard checks `loss_args.get("wilson_bg_init")
+#   != "cctbx"` (prepare_wilson_bg.py:58) -- with wilson_bg_init: null,
+#   that check is also skipped, so no new fit is computed or needed.
+
+mode: monochromatic
+
+integrator:
+  name: hierarchical
+  args:
+    encoder_out: 32
+    mc_samples: 20
+
+    data_dim: 2d
+    d: 1
+    h: 25
+    w: 25
+
+    predict_keys:
+      - refl_ids
+      - is_test
+
+      - qi_mean
+      - qi_var
+
+      - qp_mean
+
+      - qbg_mean
+      - qbg_var
+
+      - intensity.sum.value
+      - intensity.sum.variance
+
+      - d
+      - H
+      - K
+      - L
+
+      - image_id
+      - image_num
+      - reflection_id
+      - source_refl
+      - source_expt
+
+optimizer:
+  lr: 0.001
+  weight_decay: 0.0
+
+# Chunked loader:
+# - train/validation split was created during preprocessing
+# - transform was applied during preprocessing
+# - filtering was applied during preprocessing
+# - file locations and metadata columns are read from manifest.yaml
+#
+# chunk_dir is IDENTICAL to Tests 1-3 -- same disposable n10 collision
+# smoke-test chunk directory. n_images == 10, image_id is dense 0..9,
+# one id per physical frame.
+data_loader:
+  name: chunked_rotation_data
+  args:
+    chunk_dir: /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/small_data_diagnostic/collision_shoeboxes_n10/chunks
+    batch_size: 2048
+    num_workers: 18
+
+# Per-image Wilson B/G -- TEST 4: global-constant init (B=20, G=1000
+# for EVERY image, not per-image cctbx-fit values), trainable from that
+# shared starting point:
+# - image_level_wilson: true   enables one nn.Embedding per image for B and G
+#                               (unchanged from Tests 1-3 -- still one row
+#                               per image_id, just no longer cctbx-initialized)
+# - wilson_bg_init: null        <-- CHANGED from "cctbx". Skips the
+#                               cctbx-fit override block entirely
+#                               (monochromatic_wilson_loss.py:74-97,
+#                               gated by factory_utils.py:488-510's
+#                               `wilson_bg_init == "cctbx"` check). No
+#                               wilson_bg_running_sums.npy is read.
+# - wilson_bg_trainable: true   <-- CHANGED from "false". With no cctbx
+#                               override, this flag now controls whether
+#                               the GLOBAL-CONSTANT-initialized per-image
+#                               embeddings can learn from gradient descent
+#                               starting from (B=20, G=1000) for every
+#                               image. (If this were "false" instead,
+#                               every image would be stuck at the
+#                               IDENTICAL (B=20, G=1000) forever, with
+#                               zero per-image differentiation ever
+#                               possible -- that is a degenerate
+#                               configuration not meaningful to test, so
+#                               "true" is required here for this test to
+#                               be informative at all.)
+# - init_log_B / init_log_G    <-- NOW LIVE (dead config in Tests 1-3).
+#                               Sets the scalar constant every per-image
+#                               nn.Embedding row starts from at epoch 0:
+#                               softplus(20.0)=20.0 (b_min=0.0, unover-
+#                               ridden default) and softplus(1000.0)=
+#                               1000.0 (both exact to floating-point
+#                               precision -- softplus saturates to the
+#                               identity for large positive inputs).
+#                               Confirmed via
+#                               monochromatic_wilson_loss.py:64-71 (the
+#                               nn.init.constant_ calls that run
+#                               unconditionally, before the now-skipped
+#                               cctbx-override block).
+loss:
+  name: monochromatic_wilson
+  args:
+    image_level_wilson: true
+    wilson_bg_init: null
+    wilson_bg_trainable: true
+
+    init_log_B: 20.0
+    init_log_G: 1000.0
+
+    observation_likelihood: normal
+    init_obs_scale: 10.0
+
+    n_bins: 1
+    lp_correction: false
+
+
+trainer:
+  max_epochs: 25
+  accelerator: gpu
+  devices: 1
+  gradient_clip_val: 1.0
+  check_val_every_n_epoch: 1
+
+checkpoint:
+  save_top_k: -1
+  every_n_epochs: 1
+
+encoders:
+  - name: profile_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+      input_shape:
+        - 25
+        - 25
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+surrogates:
+  qp:
+    name: learned_basis_profile
+    args:
+      latent_dim: 12
+      init_std: 0.5
+      prior_scale: 3.0
+      input_dim: 32
+      output_dim: 625
+
+  qbg:
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      eps: 1.0e-06
+      k_min: 0.01
+      in_features: 32
+
+  # Reverted to Test 1's foldednormal (NOT Test 3's gamma) -- this test
+  # isolates ONLY the B/G-initialization-source variable, independent
+  # of the qi-surrogate-family variable already tested in Test 3.
+  qi:
+    name: foldednormal
+    args:
+      eps: 1.0e-06
+      scale_min: 1.0e-04
+      in_features: 32

@@ -17,10 +17,10 @@ cd /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/combine
 
 source /sdf/group/lcls/ds/tools/cctbx/psana2_setup.sh
 
-echo "Starting predicted SQRT scale dmin 2.0"
+echo "Starting matched cctbx SQRT scale dmin 2.0"
 mpirun cctbx.xfel.merge scale_matched_cctbx_sqrt_dmin2.phil
 
-echo "Starting predicted SQRT merge dmin 2.0"
+echo "Starting matched cctbx SQRT merge dmin 2.0"
 mpirun cctbx.xfel.merge merge_matched_cctbx_sqrt_dmin2.phil
 
 echo "All done for matched cctbx SQRT dmin 2.0"

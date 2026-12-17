@@ -1,6 +1,6 @@
 dispatch.step_list = input balance model_scaling modify filter errors_premerge scale postrefine statistics_unitcell statistics_beam model_statistics statistics_resolution
 
-input.path = /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/matched_cctbx_sqrt
+input.path = /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/matched_cctbx_sqrt_cctbx_BG
 input.reflections_suffix = _integrated.refl
 input.experiments_suffix = _integrated.expt
 input.parallel_file_load.method = uniform
@@ -23,6 +23,6 @@ merging.merge_anomalous = True
 postrefinement.enable = True
 statistics.n_bins = 20
 
-output.prefix = mfx_scale_matched_cctbx_sqrt_dmin2
-output.output_dir = /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/scale_matched_cctbx_sqrt_dmin2
+output.prefix = scale_matched_cctbx_sqrt_cctbx_BG_dmin2
+output.output_dir = /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/scale_matched_cctbx_sqrt_cctbx_BG_dmin2
 output.save_experiments_and_reflections = True

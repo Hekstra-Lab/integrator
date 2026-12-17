@@ -1,0 +1,50 @@
+# EXACT-ID RERUN COPY (2026-12, NOT submitted): generated from the file of the same
+# name without '_exactid'. Only paths/prefixes changed: input = exact-ID write-back
+# (mfx_refl_writeback_epoch_0024_exactid), all outputs in NEW *_exactid* dirs.
+# PROPOSAL (not run) -- dataset-specific part for Test 9
+# (full_test9_normal_qi_p13defect8), matched experimental cell, 2.2 A.
+# Use:  phenix.refine refine_common_expcell.eff refine_test9_normal_qi_p13defect8_exactid_expcell_res2p2.eff
+#
+# Copy of phenix/proposal_expcell_matched/refine_test9_normal_qi_p13defect8_expcell.eff
+# (the 2.0 A matched-cell run, job 45560380; that file and its result
+# phenix_results/expcell_matched_test9_normal_qi_p13defect8_dmin2 are NOT
+# touched) with these changes:
+#   - high_resolution = 2.2 (added)
+#   - output prefix -> NEW dir expcell_matched_test9_normal_qi_p13defect8_exactid_dmin2_res2p2
+#   - Iobs,SIGIobs from the exact-ID merge ..._exactid_dmin2_all.mtz (the
+#     merge output; same file kind as Test 8, so both tests are configured
+#     identically). Only Iobs,SIGIobs is read from it.
+# FreeR_flag from the same shared FreeR MTZ as before; shared settings come
+# from the UNCHANGED refine_common_expcell.eff.
+data_manager {
+  miller_array {
+    file = "/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/dmin_2_SQRT_full_test9_normal_qi_p13defect8_exactid_merge/PREDICTED_merge_sqrt_full_test9_normal_qi_p13defect8_exactid_dmin2_all.mtz"
+    labels {
+      name = "Iobs,SIGIobs"
+      array_type = unknown amplitude bool complex hendrickson_lattman integer *intensity nonsense
+    }
+    user_selected_labels = "Iobs,SIGIobs"
+  }
+
+  miller_array {
+    file = "/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/phenix/proposal_expcell_matched/inputs/claude_minvar1_dmin2_expcell_sharedfree.mtz"
+    labels {
+      name = "FreeR_flag"
+      array_type = unknown amplitude bool complex hendrickson_lattman *integer intensity nonsense
+    }
+    user_selected_labels = "FreeR_flag"
+  }
+
+  default_miller_array = "/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/dmin_2_SQRT_full_test9_normal_qi_p13defect8_exactid_merge/PREDICTED_merge_sqrt_full_test9_normal_qi_p13defect8_exactid_dmin2_all.mtz"
+
+  fmodel {
+    xray_data {
+      high_resolution = 2.2
+    }
+  }
+}
+
+output {
+  prefix = "/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/phenix_results/expcell_matched_test9_normal_qi_p13defect8_exactid_dmin2_res2p2/2026_refine"
+  serial = 1
+}

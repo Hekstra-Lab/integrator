@@ -22,7 +22,7 @@ export PS1="${PS1:-}"
 REPO=/sdf/home/t/thaoh/s3df_practice/integrator
 BASE=/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx
 
-CONFIG="$REPO/workflows/mfx101555026/configs/mfx_chunked_5000.yaml"
+CONFIG="$REPO/workflows/mfx101555026/configs/mfx_chunked_asinh_global_BG.yaml"
 
 RUN_DIR="$BASE/runs/run_20260805-011728_9704"
 RESUME_CKPT="$RUN_DIR/files/checkpoints/epoch=0023.ckpt"

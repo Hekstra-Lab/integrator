@@ -1,0 +1,220 @@
+# n10 collision smoke-test config -- TEST 2: unfreeze cctbx-derived B/G
+# (diagnostic, NOT production)
+#
+# Purpose:
+#   Controlled follow-up to Test 1
+#   (mfx_chunked_sqrt_squareplus_collision_smoke_test_n10.yaml), which
+#   validated the corrected image_id fix (commit 50e2813) end-to-end
+#   through train+predict on the same 10-frame real-data collision
+#   smoke-test dataset, but observed qi_mean collapse (near-constant,
+#   8.3-11.3) and a strong NEGATIVE Pearson correlation with cctbx
+#   intensity.sum.value (overall and especially in the low-resolution
+#   bin). See notes/n10_qi_mean_collapse_diagnosis.txt and
+#   notes/n10_qi_mean_parquet_evidence_diagnosis.txt for the full
+#   diagnosis: the evidence pointed to the FROZEN Wilson B/G prior
+#   dominating the per-reflection likelihood signal and pulling qi's
+#   FoldedNormal posterior toward a near-constant half-normal attractor
+#   (var/mean^2 ~= pure-half-normal constant for every test reflection).
+#
+#   TEST 2 isolates whether freezing B/G is the cause of that collapse.
+#   The ONLY meaningful change from Test 1 is:
+#
+#       loss.args.wilson_bg_trainable: false  ->  true
+#
+#   wilson_bg_init remains "cctbx" -- B/G are still INITIALIZED from the
+#   already-fitted, already-verified cctbx OLS values in
+#   wilson_bg_running_sums.npy (10 independent B/G pairs, 0/10
+#   fallbacks). The only difference is that those initialized values are
+#   now allowed to receive gradient updates during training, instead of
+#   being frozen immediately after initialization.
+#
+#   Everything else is byte-for-byte identical to Test 1: same 10
+#   collision-containing physical frames, same corrected image_id, same
+#   preprocessed sqrt_squareplus chunks (same chunk_dir, same manifest,
+#   same train/val split baked in at preprocessing time), same model
+#   architecture, same optimizer, same batch size, same 25 epochs.
+#
+# Template:
+#   mfx_chunked_sqrt_squareplus_collision_smoke_test_n10.yaml (Test 1,
+#   this diagnostic series) -- which itself was templated verbatim from
+#   the production config mfx_chunked_sqrt_squareplus_cctbx_fixed_BG.yaml
+#   except for chunk_dir.
+#
+# Dataset (UNCHANGED from Test 1, read-only, already produced + verified
+# by run_collision_smoke_test_n10.sbatch):
+#   /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/
+#     small_data_diagnostic/collision_shoeboxes_n10/chunks
+#
+# Prerequisite:
+#   wilson_bg_running_sums.npy must already exist in chunk_dir (it does
+#   -- see above). integrator.train calls fit_wilson_bg_from_chunks(cfg)
+#   automatically (src/integrator/cli/train.py:338), which is a no-op
+#   and simply loads the existing cached artifact since the file is
+#   already present (prepare_wilson_bg.py:64-69 skip-if-exists guard).
+#   This n10 artifact is read-only in BOTH Test 1 and Test 2 -- Test 2
+#   only changes whether the loaded INITIAL values are subsequently
+#   trainable, not how they are initialized.
+
+mode: monochromatic
+
+integrator:
+  name: hierarchical
+  args:
+    encoder_out: 32
+    mc_samples: 20
+
+    data_dim: 2d
+    d: 1
+    h: 25
+    w: 25
+
+    predict_keys:
+      - refl_ids
+      - is_test
+
+      - qi_mean
+      - qi_var
+
+      - qp_mean
+
+      - qbg_mean
+      - qbg_var
+
+      - intensity.sum.value
+      - intensity.sum.variance
+
+      - d
+      - H
+      - K
+      - L
+
+      - image_id
+      - image_num
+      - reflection_id
+      - source_refl
+      - source_expt
+
+optimizer:
+  lr: 0.001
+  weight_decay: 0.0
+
+# Chunked loader:
+# - train/validation split was created during preprocessing
+# - transform was applied during preprocessing
+# - filtering was applied during preprocessing
+# - file locations and metadata columns are read from manifest.yaml
+#
+# chunk_dir is IDENTICAL to Test 1 -- same disposable n10 collision
+# smoke-test chunk directory. n_images == 10, image_id is dense 0..9,
+# one id per physical frame.
+data_loader:
+  name: chunked_rotation_data
+  args:
+    chunk_dir: /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/small_data_diagnostic/collision_shoeboxes_n10/chunks
+    batch_size: 2048
+    num_workers: 18
+
+# Per-image Wilson B/G initialized from cctbx intensities (TEST 2:
+# now trainable):
+# - image_level_wilson: true   enables one nn.Embedding per image for B and G
+# - wilson_bg_init: cctbx      fits B/G per image via OLS on log(I) vs 1/d^2
+#                               before training; result cached in chunk_dir as
+#                               wilson_bg_running_sums.npy (already present
+#                               and verified for this n10 dataset -- 10
+#                               independent B/G pairs, 0/10 fallbacks).
+#                               IDENTICAL initialization to Test 1.
+# - wilson_bg_trainable: true  <-- ONLY CHANGE FROM TEST 1 (was: false).
+#                               B/G embeddings now receive gradient
+#                               updates during training, starting from
+#                               the cctbx-fitted initial values. This
+#                               tests whether the Test 1 qi_mean
+#                               collapse was caused by the frozen Wilson
+#                               prior dominating the per-reflection
+#                               likelihood (see Test 1 diagnosis notes).
+# - init_log_B / init_log_G    scalar init used only when wilson_bg_init: null;
+#                               they do NOT control the per-image fit fallback
+#                               (that uses GLOBAL_B=20, GLOBAL_G=1000 in
+#                               prepare_wilson_bg.py for images with < 10
+#                               valid reflections or an invalid OLS fit --
+#                               not applicable here: 0/10 fallbacks confirmed)
+loss:
+  name: monochromatic_wilson
+  args:
+    image_level_wilson: true
+    wilson_bg_init: cctbx
+    wilson_bg_trainable: true
+
+    init_log_B: 20.0
+    init_log_G: 1000.0
+
+    observation_likelihood: normal
+    init_obs_scale: 10.0
+
+    n_bins: 1
+    lp_correction: false
+
+
+trainer:
+  max_epochs: 25
+  accelerator: gpu
+  devices: 1
+  gradient_clip_val: 1.0
+  check_val_every_n_epoch: 1
+
+checkpoint:
+  save_top_k: -1
+  every_n_epochs: 1
+
+encoders:
+  - name: profile_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+      input_shape:
+        - 25
+        - 25
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+surrogates:
+  qp:
+    name: learned_basis_profile
+    args:
+      latent_dim: 12
+      init_std: 0.5
+      prior_scale: 3.0
+      input_dim: 32
+      output_dim: 625
+
+  qbg:
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      eps: 1.0e-06
+      k_min: 0.01
+      in_features: 32
+
+  qi:
+    name: foldednormal
+    args:
+      eps: 1.0e-06
+      scale_min: 1.0e-04
+      in_features: 32

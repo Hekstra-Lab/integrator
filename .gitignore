@@ -145,3 +145,6 @@ diagnostics_qp_mean_three_models_25files/
 *.mtz
 *.png
 *.log
+*.npz
+*.pkl
+*.out
