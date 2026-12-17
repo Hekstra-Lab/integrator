@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-391 scripts.
+392 scripts.
 
 ## Start here
 
@@ -195,6 +195,7 @@ per job, and it lives in the repo".
 | `figures/fig_profile_shape.py` | Does a profile model follow the spot shape of the reflections beside it? |
 | `figures/fig_profile_truth_examples.py` | Shoeboxes of the datsimx sims beside their true profile and each arm's predicted profile and gate. |
 | `figures/fig_refinement_pymol.py` | PyMOL renders of an svae_refinement run's atomic model moving over training. |
+| `figures/fig_resolution_curve.py` | The resolution dependence of the per-reflection scale level on hewl_1118: ours, careless's, and what correcting it does. |
 | `figures/fig_sim_crps.py` | CRPS of each integrator's exported intensities against the simulation's true intensity, by true-intensity bin. |
 | `figures/fig_sim_diagnostics.py` | Integrator, merging and refinement diagnostics for the mos010 careless -> phenix arms, as large-panel PDFs. |
 | `figures/fig_sim_image.py` | Simulated Laue shots side by side: whole detector (block means) and a full-resolution crop. |
