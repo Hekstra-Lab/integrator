@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-390 scripts.
+391 scripts.
 
 ## Start here
 
@@ -232,6 +232,7 @@ per job, and it lives in the repo".
 | `figures/tidy_mono.py` | Reduce a monochromatic run to the long-format tables its figures draw. |
 | `figures/tidy_pdz2.py` | Reduce the PDZ2 / 1116 electric-field TR-Laue arms to plot-ready tables. |
 | `figures/tidy_poly.py` | Reduce a polychromatic arm to the same plot-ready tables the mono arm writes. |
+| `figures/tidy_resolution_curve.py` | Resolution dependence of the per-reflection scale level, ours against careless's, on hewl_1118, as plot-ready tables. |
 | `figures/tidy_shape.py` | Turn a `geom_profile_transfer` JSON into the long-format CSV figtex reads. |
 | `figures/tidy_svaemerge.py` | The svae_merging scale arms on mos005, beside careless's merges of the same shoeboxes, as plot-ready tables. |
 | `figures/tidy_xtal.sh` | The crystallographic metrics of each arm as one long-format CSV. |
