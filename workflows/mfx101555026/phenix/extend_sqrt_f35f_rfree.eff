@@ -1,0 +1,27 @@
+mtz_file {
+  crystal_symmetry {
+    unit_cell = 54.4177 87.7088 142.0361 90 90 90
+    space_group = P 21 21 21
+    disable_unit_cell_check = True
+  }
+
+  output_file = "/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/dmin_2_SQRT_f35f_merge/PREDICTED_merge_sqrt_f35f_dmin2_with_rfree.mtz"
+
+  miller_array {
+    file_name = "/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/dmin_2_SQRT_f35f_merge/PREDICTED_merge_sqrt_f35f_dmin2_all.mtz"
+    labels = "Iobs,SIGIobs"
+    column_root_label = "Iobs"
+  }
+
+  miller_array {
+    file_name = "/sdf/data/lcls/ds/mfx/mfx101555026/results/offline/datasets/ClCRY4_wt_1us_74mJcm2_ellipse/processing/v01_new_defaults/diffmaps/dimple_dark/final.mtz"
+    labels = "FreeR_flag"
+    column_root_label = "FreeR_flag"
+  }
+
+  r_free_flags {
+    generate = False
+    extend = True
+    preserve_input_values = False
+  }
+}

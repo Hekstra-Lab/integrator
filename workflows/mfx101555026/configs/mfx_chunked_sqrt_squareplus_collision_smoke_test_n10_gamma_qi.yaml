@@ -1,0 +1,254 @@
+# n10 collision smoke-test config -- TEST 3: Gamma qi surrogate, frozen
+# cctbx-derived B/G (diagnostic, NOT production)
+#
+# Purpose:
+#   Controlled follow-up to Test 1 (frozen B/G, FoldedNormal qi -- qi_mean
+#   collapsed, r=-0.27 to -0.83 depending on binning) and Test 2 (unfrozen
+#   B/G, FoldedNormal qi -- collapse got WORSE across every metric, while
+#   the actual B/G drift was confirmed negligible: <0.3% relative change,
+#   <1% effect on the Wilson prior rate tau; see
+#   notes/n10_test2_bg_trainable_evidence_diagnosis.txt). Since Test 2
+#   ruled out "B/G frozen vs trainable" as the proximate cause, TEST 3
+#   isolates a DIFFERENT variable: whether the FoldedNormal qi surrogate
+#   itself -- specifically its Monte-Carlo-sampled (not closed-form) KL
+#   divergence to the Gamma Wilson prior p_i -- is contributing to the
+#   qi_mean collapse.
+#
+#   The ONLY functional change from Test 1 is:
+#
+#       surrogates.qi.name: foldednormal  ->  gamma
+#       surrogates.qi.args: {eps, scale_min, in_features}
+#                         -> {reparameterization, eps, k_min, in_features}
+#
+#   wilson_bg_init remains "cctbx" and wilson_bg_trainable remains
+#   "false" -- IDENTICAL to Test 1's frozen-B/G condition (NOT Test 2's
+#   unfrozen condition), so this test is a clean A/B against Test 1
+#   specifically, isolating the qi-surrogate variable alone.
+#
+#   Gamma is ALREADY the architecture's default qi surrogate
+#   (base_integrator.py:96-103, DEFAULT_SURROGATES) -- it is not a new or
+#   experimental distribution; FoldedNormal was an explicit override in
+#   the production config this smoke-test series was templated from.
+#   Confirmed via source inspection (gamma.py, base_integrator.py,
+#   wilson_loss.py, integrator_utils.py; see
+#   workflows/mfx101555026/configs/kevin_luis_debugging_questions_audit.txt
+#   Q7) that:
+#     - Gamma is architecturally interchangeable with FoldedNormal for qi
+#       via a pure YAML change -- no source code changes needed anywhere
+#       (hierarchical_integrator.py:66's qi = surrogates["qi"](x_k_i,
+#       x_r_i) call is generic; integrator_utils.py:49-50's qi_mean/qi_var
+#       assembly only uses the generic .mean/.variance properties).
+#     - With qi as a Gamma instance (matching the Wilson prior p_i's type,
+#       Gamma(concentration=1, rate=tau), wilson_loss.py:305-308), the KL
+#       divergence kl_divergence(qi, p_i) (wilson_loss.py:310-313) hits
+#       PyTorch's registered EXACT closed-form Gamma-vs-Gamma KL formula
+#       on the first try -- the _kl_divergence_with_mc_fallback() MC
+#       sampling fallback (wilson_loss.py:24-56) is NEVER exercised. With
+#       FoldedNormal (Test 1/Test 2), no (FoldedNormal, Gamma) KL formula
+#       is registered, so the noisy n_samples=8 MC estimator runs on
+#       every forward pass instead.
+#   This isolates exactly the "closed-form KL vs MC-sampled KL gradient
+#   noise" variable, independent of the B/G-trainable question already
+#   ruled out by Test 2.
+#
+#   Everything else is identical to Test 1: same 10 collision-containing
+#   physical frames, same corrected image_id, same preprocessed
+#   sqrt_squareplus chunks (same chunk_dir, same manifest, same
+#   train/val split baked in at preprocessing time), same model
+#   architecture (encoders, qp/qbg surrogates), same optimizer, same
+#   batch size, same 25 epochs.
+#
+# Template:
+#   mfx_chunked_sqrt_squareplus_collision_smoke_test_n10.yaml (Test 1,
+#   this diagnostic series) -- which itself was templated verbatim from
+#   the production config mfx_chunked_sqrt_squareplus_cctbx_fixed_BG.yaml
+#   except for chunk_dir.
+#
+# Dataset (UNCHANGED from Test 1 and Test 2, read-only, already produced
+# + verified by run_collision_smoke_test_n10.sbatch):
+#   /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/
+#     small_data_diagnostic/collision_shoeboxes_n10/chunks
+#
+# Prerequisite:
+#   wilson_bg_running_sums.npy must already exist in chunk_dir (it does
+#   -- see above, shared read-only artifact across all three tests).
+#   integrator.train calls fit_wilson_bg_from_chunks(cfg) automatically
+#   (src/integrator/cli/train.py:338), which is a no-op and simply loads
+#   the existing cached artifact since the file is already present
+#   (prepare_wilson_bg.py:64-69 skip-if-exists guard).
+
+mode: monochromatic
+
+integrator:
+  name: hierarchical
+  args:
+    encoder_out: 32
+    mc_samples: 20
+
+    data_dim: 2d
+    d: 1
+    h: 25
+    w: 25
+
+    predict_keys:
+      - refl_ids
+      - is_test
+
+      - qi_mean
+      - qi_var
+
+      - qp_mean
+
+      - qbg_mean
+      - qbg_var
+
+      - intensity.sum.value
+      - intensity.sum.variance
+
+      - d
+      - H
+      - K
+      - L
+
+      - image_id
+      - image_num
+      - reflection_id
+      - source_refl
+      - source_expt
+
+optimizer:
+  lr: 0.001
+  weight_decay: 0.0
+
+# Chunked loader:
+# - train/validation split was created during preprocessing
+# - transform was applied during preprocessing
+# - filtering was applied during preprocessing
+# - file locations and metadata columns are read from manifest.yaml
+#
+# chunk_dir is IDENTICAL to Test 1 and Test 2 -- same disposable n10
+# collision smoke-test chunk directory. n_images == 10, image_id is
+# dense 0..9, one id per physical frame.
+data_loader:
+  name: chunked_rotation_data
+  args:
+    chunk_dir: /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/small_data_diagnostic/collision_shoeboxes_n10/chunks
+    batch_size: 2048
+    num_workers: 18
+
+# Per-image Wilson B/G initialized from cctbx intensities and FROZEN
+# (identical to Test 1, NOT Test 2):
+# - image_level_wilson: true   enables one nn.Embedding per image for B and G
+# - wilson_bg_init: cctbx      fits B/G per image via OLS on log(I) vs 1/d^2
+#                               before training; result cached in chunk_dir as
+#                               wilson_bg_running_sums.npy (already present
+#                               and verified for this n10 dataset -- 10
+#                               independent B/G pairs, 0/10 fallbacks).
+#                               IDENTICAL initialization to Test 1 and Test 2.
+# - wilson_bg_trainable: false freezes B/G embeddings after initialization
+#                               (same as Test 1; this is the DIFFERENCE from
+#                               Test 2, deliberately reverted here so that
+#                               this test isolates ONLY the qi-surrogate
+#                               variable against Test 1's frozen baseline).
+# - init_log_B / init_log_G    scalar init used only when wilson_bg_init: null;
+#                               they do NOT control the per-image fit fallback
+#                               (that uses GLOBAL_B=20, GLOBAL_G=1000 in
+#                               prepare_wilson_bg.py for images with < 10
+#                               valid reflections or an invalid OLS fit --
+#                               not applicable here: 0/10 fallbacks confirmed)
+loss:
+  name: monochromatic_wilson
+  args:
+    image_level_wilson: true
+    wilson_bg_init: cctbx
+    wilson_bg_trainable: false
+
+    init_log_B: 20.0
+    init_log_G: 1000.0
+
+    observation_likelihood: normal
+    init_obs_scale: 10.0
+
+    n_bins: 1
+    lp_correction: false
+
+
+trainer:
+  max_epochs: 25
+  accelerator: gpu
+  devices: 1
+  gradient_clip_val: 1.0
+  check_val_every_n_epoch: 1
+
+checkpoint:
+  save_top_k: -1
+  every_n_epochs: 1
+
+encoders:
+  - name: profile_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+      input_shape:
+        - 25
+        - 25
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+surrogates:
+  qp:
+    name: learned_basis_profile
+    args:
+      latent_dim: 12
+      init_std: 0.5
+      prior_scale: 3.0
+      input_dim: 32
+      output_dim: 625
+
+  qbg:
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      eps: 1.0e-06
+      k_min: 0.01
+      in_features: 32
+
+  # TEST 3: qi surrogate changed from foldednormal (Test 1/Test 2) to
+  # gamma, using the SAME "mean_fano" reparameterization and args already
+  # used by qbg above (and matching base_integrator.py's own
+  # DEFAULT_SURROGATES for qi -- this is the architecture's default,
+  # not a novel choice). Verified against
+  # src/integrator/model/distributions/gamma.py:83-120
+  # (GammaDistributionRepamB, the "mean_fano" implementation) and
+  # src/integrator/model/distributions/gamma.py:216-235
+  # (_gamma_valid_args / _reject_unknown_gamma_args) that
+  # {reparameterization, eps, k_min, in_features} are exactly the valid,
+  # accepted argument names for this reparameterization -- the
+  # FoldedNormal-specific "scale_min" argument from Test 1/Test 2's qi
+  # block is correctly REMOVED here (it is not a valid gamma arg and
+  # would raise ValueError via _reject_unknown_gamma_args if left in).
+  qi:
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      eps: 1.0e-06
+      k_min: 0.01
+      in_features: 32

@@ -8,11 +8,56 @@ from pytorch_lightning.callbacks import BasePredictionWriter
 
 logger = logging.getLogger(__name__)
 
+# Identifier columns that must stay exact (they are used to place predictions
+# back into the source reflection tables).
+_ID_KEYS = ("refl_ids", "refl_id", "row_id", "reflection_id", "image_id")
+
+# float32 represents every integer exactly only up to 2**24 = 16,777,216.
+_FLOAT32_EXACT_INT_MAX = 2**24
+
+
+def _to_numpy_for_parquet(name: str, v: torch.Tensor, float_dtype) -> np.ndarray:
+    """Convert one prediction tensor for parquet.
+
+    Floating tensors are cast to ``float_dtype`` (float32 by default) as
+    before. Integer and bool tensors keep their exact dtype: previously they
+    were also cast to float32, which rounded int64 ``refl_ids`` above 2**24
+    to neighbouring IDs and corrupted MFX write-back placement.
+    """
+    a = v.detach().cpu().numpy()
+    if a.dtype.kind == "f":
+        if name in _ID_KEYS:
+            # Legacy datasets may store IDs as float; only allow exact values.
+            if a.size and (
+                not np.all(np.isfinite(a))
+                or np.any(a != np.round(a))
+                or float(np.abs(a).max()) > _FLOAT32_EXACT_INT_MAX
+            ):
+                raise ValueError(
+                    f"prediction column {name!r} is floating point ({a.dtype}) "
+                    "with values that are not exactly representable in float32 "
+                    f"(> {_FLOAT32_EXACT_INT_MAX:,}). Store IDs as int64."
+                )
+            return a.astype(np.int64)
+        return a.astype(float_dtype, copy=False)
+    return a  # int / uint / bool: exact, unchanged
+
 
 def assign_labels(
     dataset,
     save_dir: str,
 ):
+    # assign_labels() receives the DataModule directly (train.py:424).
+    # ChunkedDataModule opts in via _CHUNKED_DATA_MODULE = True — its train/val
+    # split is already baked into chunk files; iterating dataloaders here would
+    # be prohibitively expensive at 100 M+ reflections.
+    if getattr(dataset, "_CHUNKED_DATA_MODULE", False):
+        logger.info(
+            "assign_labels: ChunkedDataModule detected - "
+            "train/val split is already baked into chunk files; skipping."
+        )
+        return
+
     train_id_df = pl.DataFrame(schema=[("train_ids", int)])
     val_id_df = pl.DataFrame(schema=[("val_ids", int)])
 
@@ -95,19 +140,12 @@ class BatchPredWriter(BasePredictionWriter):
 
         for k, v in prediction.items():
             if isinstance(v, torch.Tensor):
-                batch_cpu[k] = (
-                    v.detach().cpu().numpy().astype(self.dtype, copy=False)
-                )
+                batch_cpu[k] = _to_numpy_for_parquet(k, v, self.dtype)
 
             elif isinstance(v, dict):
                 for k_, v_ in v.items():
                     key = f"{k}.{k_}"
-                    batch_cpu[key] = (
-                        v_.detach()
-                        .cpu()
-                        .numpy()
-                        .astype(self.dtype, copy=False)
-                    )
+                    batch_cpu[key] = _to_numpy_for_parquet(key, v_, self.dtype)
 
             elif isinstance(v, list):
                 batch_cpu[k] = np.asarray(v)

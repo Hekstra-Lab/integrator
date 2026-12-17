@@ -1,0 +1,287 @@
+# n10 collision smoke-test config -- TEST 6: STUDENT-T OBSERVATION
+# LIKELIHOOD EXPERIMENT (diagnostic, NOT production)
+#
+# =============================================================
+# TEST 6 -- Test 1 BASELINE + observation_likelihood: normal -> student_t
+#           (df=4.0, the class default -- Test 1 never overrides this
+#           parameter, so this is NOT an invented value)
+# =============================================================
+# Controlled, single-variable follow-up to TEST 1
+# (mfx_chunked_sqrt_squareplus_collision_smoke_test_n10.yaml,
+# qi=FoldedNormal, wilson_bg_init=cctbx, wilson_bg_trainable=false,
+# observation_likelihood=normal -- collapsed, best ELBO of the Tests
+# 1-5 series; see notes/n10_tests1_4_combined_summary.txt and
+# notes/test5_adu_floor_experiment_RESULTS.txt). Tests 2-5 varied B/G
+# trainability, qi surrogate family, B/G initialization source, and
+# the ADU observation-likelihood floor -- NONE resolved the qi_mean
+# collapse, and three (Tests 2, 4, 5) made ELBO/correlation measurably
+# WORSE than Test 1. TEST 6 is the first controlled experiment to test
+# the observation-likelihood FAMILY itself (Normal vs Student-t),
+# while holding the noise model (gain g=9.5, floor g=9.5) fixed.
+#
+# TEST 6 changes EXACTLY ONE thing relative to Test 1:
+#   loss.args.observation_likelihood: normal -> student_t
+# Every other setting below -- qi=foldednormal, wilson_bg_init=cctbx,
+# wilson_bg_trainable=false, init_log_B/G, init_obs_scale (unused dead
+# parameter either way, kept identical to Test 1 for exact parity),
+# n_bins, lp_correction, encoders, surrogates, trainer, optimizer,
+# data_loader (same 10 collision frames, same preprocessed
+# sqrt_squareplus chunks, same batch_size, same 25 epochs) -- is
+# IDENTICAL to Test 1's config
+# (mfx_chunked_sqrt_squareplus_collision_smoke_test_n10.yaml).
+#
+# student_t_df IS NOT SET IN THIS CONFIG. Per direct inspection of
+# src/integrator/model/loss/wilson_loss.py, BOTH
+# ObservationLikelihood.__init__ (line 77) AND WilsonLoss.__init__
+# (line 195) declare student_t_df: float = 4.0 as their constructor
+# default. Test 1's config never specifies student_t_df (it uses
+# observation_likelihood: normal, so the parameter is accepted but
+# never read by that branch); per the instruction to "preserve the
+# existing default unless Test 1 explicitly specifies otherwise," this
+# config likewise omits student_t_df, so the UNCHANGED class default
+# of 4.0 is used automatically. This value is NOT invented for this
+# experiment -- it is the SAME df=4.0 already used by the one other
+# precedent in this codebase that explicitly tests student_t
+# (mfx_chunked_sqrt_squareplus_cctbx_fixed_BG_studentt.yaml, the
+# production-dataset student_t config, which sets student_t_df: 4.0
+# explicitly).
+#
+# WHAT CHANGES / DOES NOT CHANGE WHEN SWITCHING "normal" ->
+# "student_t" (confirmed directly from source,
+# src/integrator/model/loss/wilson_loss.py lines 120-154):
+#   - The GAIN (g=9.5) is IDENTICAL in both branches -- hardcoded the
+#     same way in both the "normal" and "student_t" if-blocks.
+#   - The FLOOR (clamp min=g=9.5 inside y.clamp(min=g)) is IDENTICAL
+#     in both branches -- the exact same
+#     "scale = torch.sqrt(g * y.clamp(min=g)) + self.eps" line is used
+#     by both. Test 6 does NOT touch the floor; it remains 9.5 ADU,
+#     exactly as in Test 1 (NOT the lowered 1.0 ADU floor used in
+#     Test 5 -- Test 6 is independent of, and does not revisit, Test
+#     5's floor change).
+#   - The ONLY functional difference between the two branches is which
+#     torch.distributions class wraps that SAME (loc=rate, scale=scale)
+#     pair: Normal(...).log_prob(y) vs StudentT(df=student_t_df,
+#     loc=rate, scale=scale).log_prob(y). StudentT has heavier tails
+#     than Normal for finite df, making the observation likelihood
+#     more ROBUST to outlier pixels (large |y - rate| residuals)
+#     without changing the brightness-dependent scale formula itself.
+#   - Student-t's variance is NOT rescaled to match Normal's variance
+#     at the same scale parameter: for df=4, Var(StudentT) =
+#     df/(df-2) * scale^2 = 2 * scale^2, i.e. ~1.41x Normal's stdev at
+#     the identical numeric scale. This is the SAME, already-
+#     documented behavior as the production studentt config (see its
+#     own comment, "Student-t scale is NOT variance-matched to
+#     Normal... This is intentional").
+#   - init_obs_scale remains a dead/unused constructor parameter in
+#     BOTH branches (confirmed: ObservationLikelihood.forward() never
+#     reads self.init_scale in either the "normal" or "student_t"
+#     branch) -- kept at Test 1's value (10.0) purely for byte-for-byte
+#     config parity; it has zero effect on either branch's behavior.
+#   - No other branch of the loss (Wilson KL/tau machinery, profile
+#     KL, background KL, per-image B/G embeddings) reads
+#     observation_likelihood or student_t_df at all -- switching this
+#     one string has no automatic side effect anywhere else in
+#     WilsonLoss.forward().
+#
+# THIS CONFIG USES THE PRODUCTION, UNMODIFIED "monochromatic_wilson"
+# loss name and the production, UNMODIFIED integrator.train /
+# integrator.predict entrypoints -- UNLIKE Test 5, no new subclass or
+# runtime-registry-injection mechanism is needed here, because
+# "student_t" is already a first-class, pre-existing branch inside the
+# UNMODIFIED, production ObservationLikelihood.forward() (confirmed
+# above). No source code is modified by this experiment.
+#
+# Config under test (new file, not production, not Test 1-5's files):
+#   workflows/mfx101555026/configs/
+#     mfx_chunked_sqrt_squareplus_collision_smoke_test_n10_studentt.yaml
+#
+# Dataset (UNCHANGED from Tests 1-5, read-only, already produced +
+# verified by run_collision_smoke_test_n10.sbatch):
+#   small_data_diagnostic/collision_shoeboxes_n10/chunks/
+#     manifest.yaml                  (n_images == 10)
+#     wilson_bg_running_sums.npy     (10 cctbx-fitted B/G pairs,
+#                                      0/10 fallback -- SAME artifact
+#                                      Test 1/2/5 already load)
+#
+# NOT YET RUN. This config has been created and is pending separate
+# approval before any Slurm job is submitted using it.
+
+mode: monochromatic
+
+integrator:
+  name: hierarchical
+  args:
+    encoder_out: 32
+    mc_samples: 20
+
+    data_dim: 2d
+    d: 1
+    h: 25
+    w: 25
+
+    predict_keys:
+      - refl_ids
+      - is_test
+
+      - qi_mean
+      - qi_var
+
+      - qp_mean
+
+      - qbg_mean
+      - qbg_var
+
+      - intensity.sum.value
+      - intensity.sum.variance
+
+      - d
+      - H
+      - K
+      - L
+
+      - image_id
+      - image_num
+      - reflection_id
+      - source_refl
+      - source_expt
+
+optimizer:
+  lr: 0.001
+  weight_decay: 0.0
+
+# Chunked loader:
+# - train/validation split was created during preprocessing
+# - transform was applied during preprocessing
+# - filtering was applied during preprocessing
+# - file locations and metadata columns are read from manifest.yaml
+#
+# chunk_dir points at the SAME disposable n10 collision smoke-test
+# chunk directory used by Tests 1-5 (read-only; this config never
+# writes to it). n_images == 10, image_id is dense 0..9, one id per
+# physical frame, derived from source_refl (the corrected image_id
+# fix, commit 50e2813) -- IDENTICAL to Test 1.
+data_loader:
+  name: chunked_rotation_data
+  args:
+    chunk_dir: /sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx/small_data_diagnostic/collision_shoeboxes_n10/chunks
+    batch_size: 2048
+    num_workers: 18
+
+# Per-image Wilson B/G initialized from cctbx intensities (fixed) --
+# IDENTICAL to Test 1:
+# - image_level_wilson: true   enables one nn.Embedding per image for B and G
+# - wilson_bg_init: cctbx      fits B/G per image via OLS on log(I) vs 1/d^2
+#                               before training; result cached in chunk_dir as
+#                               wilson_bg_running_sums.npy (already present
+#                               and verified for this n10 dataset -- 10
+#                               independent B/G pairs, 0/10 fallbacks). This
+#                               is the SAME artifact Test 1/2/5 already load;
+#                               this config does not regenerate it.
+# - wilson_bg_trainable: false freezes B/G embeddings after initialization;
+#                               they do not receive gradient updates during
+#                               training. IDENTICAL to Test 1 -- Test 6 does
+#                               NOT touch B/G trainability (already tested
+#                               in Test 2) or B/G init source (already
+#                               tested in Test 4).
+# - init_log_B / init_log_G    scalar init used only when wilson_bg_init: null;
+#                               not applicable here (wilson_bg_init: cctbx).
+#                               Kept identical to Test 1 for byte-for-byte
+#                               config parity.
+#
+# observation_likelihood: student_t IS THE SOLE EXPERIMENTAL CHANGE
+# relative to Test 1 (which sets observation_likelihood: normal).
+# student_t_df is DELIBERATELY OMITTED -- the UNCHANGED class default
+# of 4.0 (declared in src/integrator/model/loss/wilson_loss.py,
+# ObservationLikelihood.__init__ and WilsonLoss.__init__) applies
+# automatically. This is NOT an invented value: it is the same
+# default Test 1 implicitly accepts (unused by its "normal" branch)
+# and the same value already used by this project's one other
+# student_t precedent config
+# (mfx_chunked_sqrt_squareplus_cctbx_fixed_BG_studentt.yaml).
+#
+# The gain (g=9.5) and floor (clamp min=g=9.5) are IDENTICAL between
+# the "normal" and "student_t" branches (confirmed directly from
+# source, see header comment above) -- Test 6 does NOT separately
+# change the ADU floor (that was Test 5's variable, already tested
+# and found to worsen the collapse; Test 6 is independent of Test 5).
+loss:
+  name: monochromatic_wilson
+  args:
+    image_level_wilson: true
+    wilson_bg_init: cctbx
+    wilson_bg_trainable: false
+
+    init_log_B: 20.0
+    init_log_G: 1000.0
+
+    observation_likelihood: student_t
+    init_obs_scale: 10.0
+
+    n_bins: 1
+    lp_correction: false
+
+
+trainer:
+  max_epochs: 25
+  accelerator: gpu
+  devices: 1
+  gradient_clip_val: 1.0
+  check_val_every_n_epoch: 1
+
+checkpoint:
+  save_top_k: -1
+  every_n_epochs: 1
+
+encoders:
+  - name: profile_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+      input_shape:
+        - 25
+        - 25
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+  - name: intensity_encoder
+    args:
+      data_dim: 2d
+      encoder_out: 32
+
+surrogates:
+  qp:
+    name: learned_basis_profile
+    args:
+      latent_dim: 12
+      init_std: 0.5
+      prior_scale: 3.0
+      input_dim: 32
+      output_dim: 625
+
+  qbg:
+    name: gamma
+    args:
+      reparameterization: mean_fano
+      eps: 1.0e-06
+      k_min: 0.01
+      in_features: 32
+
+  qi:
+    name: foldednormal
+    args:
+      eps: 1.0e-06
+      scale_min: 1.0e-04
+      in_features: 32
