@@ -80,6 +80,31 @@ def _as_numpy(v):
     return np.asarray(v)
 
 
+_FLOAT32_EXACT_INT_MAX = 2**24  # 16,777,216
+_FLOAT64_EXACT_INT_MAX = 2**53
+
+
+def _exact_int64_ids(values, name):
+    """Return IDs as int64; refuse float IDs that may have been rounded."""
+    a = _as_numpy(values)
+    if a.dtype.kind in "iu":
+        return a.astype(np.int64)
+    if a.dtype.kind == "f":
+        limit = _FLOAT32_EXACT_INT_MAX if a.dtype.itemsize <= 4 else _FLOAT64_EXACT_INT_MAX
+        if a.size and (
+            not np.all(np.isfinite(a))
+            or np.any(a != np.round(a))
+            or float(np.abs(a).max()) > limit
+        ):
+            raise ValueError(
+                f"{name} are {a.dtype} with values beyond exact-integer range "
+                f"({limit:,}); they may have been rounded. Re-export predictions "
+                "with exact int64 IDs (scripts/writeback/export_preds_for_dials.py)."
+            )
+        return a.astype(np.int64)
+    raise ValueError(f"{name}: unsupported dtype {a.dtype}")
+
+
 def _as_text(v):
     """Normalize NumPy scalar/bytes/path-like values to a Python string."""
     if hasattr(v, "item"):
@@ -146,45 +171,35 @@ def write_mfx_refl_with_predictions(
 
     metadata = load_metadata(metadata_path)
 
-    pred_ids = np.asarray(pred_data["refl_ids"], dtype=np.int64)
-    pred_order = np.argsort(pred_ids)
+    # Exact IDs only. Older BatchPredWriter versions wrote refl_ids as
+    # float32, which rounds IDs above 2**24 onto neighbouring valid IDs; the
+    # previous code clamped/accepted those and silently misplaced
+    # predictions. Now any inexact or duplicate ID is an error.
+    pred_ids = _exact_int64_ids(pred_data["refl_ids"], "prediction refl_ids")
+    pred_order = np.argsort(pred_ids, kind="stable")
     pred_ids = pred_ids[pred_order]
+    if np.any(pred_ids[1:] == pred_ids[:-1]):
+        raise ValueError("prediction refl_ids contain duplicates")
     qi_mean = np.asarray(pred_data["qi_mean"], dtype=np.float64)[pred_order]
     qi_var = np.asarray(pred_data["qi_var"], dtype=np.float64)[pred_order]
     qbg_mean = np.asarray(pred_data["qbg_mean"], dtype=np.float64)[pred_order]
     qi_var = np.clip(qi_var, variance_floor, None)
 
-    metadata_ids = _as_numpy(metadata["refl_ids"]).astype(np.int64)
-    metadata_order = np.argsort(metadata_ids)
+    metadata_ids = _exact_int64_ids(metadata["refl_ids"], "metadata refl_ids")
+    metadata_order = np.argsort(metadata_ids, kind="stable")
     metadata_ids_sorted = metadata_ids[metadata_order]
-
-    # BatchPredWriter stores refl_ids as float32, which loses precision for
-    # values > 2^23 (~8.4 M). Large IDs get rounded; at the boundary this
-    # can push the maximum value one step beyond the metadata range.
-    # Clamp before searchsorted so edge over-counts map to the nearest valid
-    # metadata row instead of raising an out-of-bounds error.
-    meta_lo = int(metadata_ids_sorted[0])
-    meta_hi = int(metadata_ids_sorted[-1])
-    n_oob = int(np.sum((pred_ids < meta_lo) | (pred_ids > meta_hi)))
-    if n_oob > 0:
-        import warnings
-
-        warnings.warn(
-            f"{n_oob} pred refl_ids are outside metadata range "
-            f"[{meta_lo}, {meta_hi}] (float32 boundary rounding). "
-            "Clamping to nearest valid ID.",
-            UserWarning,
-            stacklevel=2,
-        )
-        pred_ids = np.clip(pred_ids, meta_lo, meta_hi)
+    if np.any(metadata_ids_sorted[1:] == metadata_ids_sorted[:-1]):
+        raise ValueError("metadata refl_ids contain duplicates")
 
     found = np.searchsorted(metadata_ids_sorted, pred_ids)
-    found = np.clip(found, 0, len(metadata_ids_sorted) - 1)
-    if not np.array_equal(metadata_ids_sorted[found], pred_ids):
-        n_bad = int((metadata_ids_sorted[found] != pred_ids).sum())
+    in_range = found < len(metadata_ids_sorted)
+    found_c = np.where(in_range, found, 0)
+    hit = in_range & (metadata_ids_sorted[found_c] == pred_ids)
+    if not hit.all():
+        n_bad = int((~hit).sum())
         raise ValueError(
-            f"{n_bad:,} prediction refl_ids do not match any metadata refl_id "
-            "after clamping. Check that the correct metadata.npy is being used."
+            f"{n_bad:,} prediction refl_ids do not match any metadata refl_id. "
+            "Check that the correct metadata.npy is being used."
         )
     metadata_rows = metadata_order[found]
 

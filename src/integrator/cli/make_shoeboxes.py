@@ -2306,7 +2306,9 @@ def _mfx_metadata_rows_to_luis_dict(metadata_rows, test_fraction, global_start=0
 
     # Global row ids across the final merged dataset.
     # This keeps refl_ids unique across chunks.
-    meta["refl_ids"] = np.arange(global_start, global_start + n, dtype=np.float32)
+    # int64, never float32: float32 is exact only up to 2**24 = 16,777,216 and
+    # rounds larger IDs onto their neighbours (write-back reflection-ID bug).
+    meta["refl_ids"] = np.arange(global_start, global_start + n, dtype=np.int64)
 
     meta["source_refl"] = np.array(
         [row.get("source_refl", "") for row in metadata_rows],
