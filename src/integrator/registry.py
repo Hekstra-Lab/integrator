@@ -106,6 +106,9 @@ from integrator.model.scaling.svae_merging_bg_gate import (
 from integrator.model.scaling.svae_merging_gig import (
     SVAEMergingGIGIntegrator,
 )
+from integrator.model.scaling.svae_merging_lorentz_d2 import (
+    SVAEMergingLorentzD2Integrator,
+)
 from integrator.model.scaling.svae_merging_careless_scale import (
     SVAEMergingCarelessScaleIntegrator,
     SVAEMergingCarelessScaleLogIntegrator,
@@ -179,6 +182,8 @@ REGISTRY = {
         "svae_merging_bg_gate": SVAEMergingBgGateIntegrator,
         # svae_merging_bg_gate with a per-observation Gamma random effect and a GIG merge
         "svae_merging_gig": SVAEMergingGIGIntegrator,
+        # svae_merging with the Lorentz d^2 fixed in the scale and d removed from its MLP
+        "svae_merging_lorentz_d2": SVAEMergingLorentzD2Integrator,
         # svae_merging with the anomalous difference as an empirical-Bayes
         # latent (amortized-merging 5aab1f0e)
         "svae_difference_merging": SVAEDifferenceMergingIntegrator,

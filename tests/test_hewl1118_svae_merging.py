@@ -536,3 +536,37 @@ def test_gig_finalize_merge_fills_buffers_with_the_moment_matched_gig():
     qi = model.get_merged_qi()
     assert torch.allclose(qi.mean[uq], mean.float(), rtol=1e-4)
     assert torch.allclose(qi.variance[uq], var.float(), rtol=1e-3)
+
+
+def test_lorentz_d2_config_fixes_d2_in_the_scale_drops_d_from_the_mlp_and_trains():
+    """`_enc_lorentz_d2`: svae_merging_lorentz_d2, `_enc` with only `integrator.name` changed."""
+    import yaml
+
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc_lorentz_d2.yaml").read_text())
+    base = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_enc.yaml").read_text())
+    assert {**cfg, "integrator": {**cfg["integrator"], "name": "svae_merging"}} == base
+    model = construct_integrator(cfg).train()
+    ref = construct_integrator(base)
+    assert type(model).__name__ == "SVAEMergingLorentzD2Integrator"
+    sf = model.scale_fn
+    assert type(sf).__name__ == "LaueMLPScaleLorentzD2"
+    assert sf.net[0].in_features == ref.scale_fn.net[0].in_features - 1
+    # s / d^2 does not depend on d: the MLP has no d input
+    b = 64
+    g = torch.Generator().manual_seed(3)
+    lam = 0.98 + 0.26 * torch.rand(b, generator=g)
+    x, y = BEAM[0] + 500 * torch.rand(b, generator=g), BEAM[1] + 500 * torch.rand(b, generator=g)
+    img = torch.randint(0, 1000, (b,), generator=g)
+    with torch.no_grad():
+        s1 = sf(lam, x, y, torch.full((b,), 2.0), img)
+        s2 = sf(lam, x, y, torch.full((b,), 5.0), img)
+    torch.testing.assert_close(s2 / s1, torch.full((b,), 6.25), rtol=1e-5, atol=0)
+    torch.manual_seed(0)
+    counts, shoebox, mask, md = _batch()
+    out = model._step((counts, shoebox, mask, md), "train")
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    dead = [n for n, p in model.named_parameters()
+            if p.requires_grad and n.startswith(("encoders.", "scale_fn."))
+            and (p.grad is None or float(p.grad.abs().sum()) == 0)]
+    assert not dead, dead

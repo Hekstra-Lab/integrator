@@ -858,6 +858,50 @@ class LaueMLPScaleStochastic(LaueMLPScale):
         return torch.exp(z.clamp(-15.0, 15.0))
 
 
+class LaueMLPScaleLorentzD2(LaueMLPScale):
+    """`LaueMLPScale` with the d^2 of the Laue Lorentz factor fixed and d removed from the MLP.
+
+        log s_i = 2 ln d_i + MLP([lambda, x, y]_i) + image_log_scale[image_i]
+
+    The Laue Lorentz factor is lambda^4 / (2 sin^2 theta) = 2 lambda^2 d^2. Its lambda^2 part
+    varies between the observations of a reflection and the MLP learns it with the spectrum.
+    Its d^2 part is constant within a reflection, so the likelihood cannot tell it from I_h, and
+    with d as an MLP input nothing but the Wilson prior sets it. On hewl_1118 (`_enc`,
+    poly_66452301) training left it in I_h: over 1.8-3.4 A the merged I / |F_calc|^2 went as
+    d^1.99, and merging J / (s d^2) from that run gave R-free 0.1649 against 0.1776 and a mean
+    anomalous peak of 9.62 against 7.35. Here the factor is fixed, and the MLP has no d input with
+    which to undo it. Any d-dependence left is the Wilson prior's to carry, against I_h.
+
+    The constant 2 ln(1 A) reference is a gauge the per-image offset and the prior's G absorb.
+    Everything else, including the first layer's width for the remaining inputs, is the parent's.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        first = self.net[0]
+        self.net[0] = nn.Linear(first.in_features - 1, first.out_features)
+        self.d_col = 3 if self.use_wavelength else 2
+
+    def _features(self, wavelength, x, y, d, image_num, absorption_sh):
+        f = super()._features(wavelength, x, y, d, image_num, absorption_sh)
+        return torch.cat([f[:, : self.d_col], f[:, self.d_col + 1 :]], dim=-1)
+
+    def forward(
+        self,
+        wavelength: Tensor,
+        x: Tensor,
+        y: Tensor,
+        d: Tensor,
+        image_num: Tensor | None = None,
+        absorption_sh: Tensor | None = None,
+    ) -> Tensor:
+        features = self._features(wavelength, x, y, d, image_num, absorption_sh)
+        log_s = self._finish_log_scale(
+            self.net(features).squeeze(-1), wavelength, image_num
+        ) + 2.0 * torch.log(d.to(features.dtype).clamp_min(1e-6))
+        return torch.exp(log_s.clamp(-15.0, 15.0))
+
+
 class LaueSpectralScale(nn.Module):
     """Structured spectral scale for polychromatic (Laue) merging.
 
