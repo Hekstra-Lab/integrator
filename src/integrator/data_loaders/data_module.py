@@ -185,11 +185,6 @@ DEFAULT_DS_COLS = [
     "image_num",
     "image_id",
     "n_images",
-    # Wilson-BG-collision controlled experiment (Control B). Absent from
-    # every existing/unaugmented production metadata.npy -- purely
-    # additive, does not affect image_id/n_images/Control A.
-    "physical_frame_id",
-    "n_physical_frames",
 ]
 
 
@@ -318,9 +313,6 @@ class RotationDataModule(pl.LightningDataModule):
         self.min_valid_pixels = min_valid_pixels
         self.full_dataset = None
         self.n_images = None
-        # Wilson-BG-collision controlled experiment (Control B). None for
-        # every existing/unaugmented production dataset.
-        self.n_physical_frames = None
 
         if shoebox_file_names is None:
             shoebox_file_names = {
@@ -382,22 +374,6 @@ class RotationDataModule(pl.LightningDataModule):
             self.n_images = int(reference["image_id"].max().item()) + 1
         else:
             self.n_images = None
-
-        # Wilson-BG-collision controlled experiment (Control B). Mirrors
-        # the image_id/n_images block above exactly, keyed on
-        # physical_frame_id. physical_frame_id is absent from every
-        # existing/unaugmented production metadata.npy, so
-        # self.n_physical_frames remains None for all default datasets --
-        # zero effect on Control A.
-        if "physical_frame_id" in reference:
-            reference["physical_frame_id"] = torch.as_tensor(
-                reference["physical_frame_id"], dtype=torch.long
-            )
-            self.n_physical_frames = (
-                int(reference["physical_frame_id"].max().item()) + 1
-            )
-        else:
-            self.n_physical_frames = None
 
         # LAZY-READING EDIT: keep the original arrays untouched and retain only
         # integer row indices for reflections that pass the filters.

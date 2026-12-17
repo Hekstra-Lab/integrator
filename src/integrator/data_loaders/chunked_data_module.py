@@ -304,9 +304,6 @@ class ChunkedDataModule(LightningDataModule):
         self.numeric_columns: list[str] = []
         self.string_columns: list[str] = []
         self.n_images: int | None = None
-        # Wilson-BG-collision controlled experiment (Control B). None for
-        # every existing/unaugmented production manifest.yaml.
-        self.n_physical_frames: int | None = None
 
     def setup(self, stage: str | None = None) -> None:
         manifest_path = self.chunk_dir / "manifest.yaml"
@@ -357,21 +354,14 @@ class ChunkedDataModule(LightningDataModule):
         self.numeric_columns = list(m.get("numeric_columns", []))
         self.string_columns = string_columns
         self.n_images = m.get("n_images")
-        # Wilson-BG-collision controlled experiment (Control B). None
-        # whenever the manifest does not have this key (every
-        # existing/unaugmented production manifest.yaml) -- zero effect
-        # on Control A.
-        self.n_physical_frames = m.get("n_physical_frames")
 
         logger.info(
-            "ChunkedDataModule: %d chunk(s)  total=%s  train=%s  val=%s  "
-            "n_images=%s  n_physical_frames=%s",
+            "ChunkedDataModule: %d chunk(s)  total=%s  train=%s  val=%s  n_images=%s",
             len(self.chunk_dirs),
             m.get("n_valid_rows", "?"),
             m.get("n_train", "?"),
             m.get("n_val", "?"),
             self.n_images,
-            self.n_physical_frames,
         )
 
     def _make_loader(
