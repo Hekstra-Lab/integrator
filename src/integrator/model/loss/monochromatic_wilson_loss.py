@@ -38,6 +38,18 @@ class MonochromaticWilsonLoss(WilsonLoss):
         wilson_bg_init_path: str | None = None,
         # Whether to keep per-image B/G embeddings trainable (default) or frozen.
         wilson_bg_trainable: bool = True,
+        # Wilson-BG-collision controlled experiment (Control B): which
+        # metadata column to use as the per-row index into
+        # raw_B_by_image/raw_G_by_image. Defaults to "image_id", which is
+        # the EXISTING, UNCHANGED production behavior (Control A). Set to
+        # "physical_frame_id" for Control B (corrected, per-source_refl
+        # B/G, no cross-run collisions). This is the ONLY code path in
+        # this class that changes based on this setting -- embedding
+        # creation, cctbx-array loading/validation, and the
+        # freeze/trainable logic are all unaffected and keyed purely by
+        # self.n_images (which the caller sets to n_physical_frames for
+        # Control B, exactly as it would set n_images for Control A).
+        wilson_bg_group_key: str = "image_id",
         # init_log_B goes inside kwargs
         **kwargs,
     ):
@@ -45,6 +57,7 @@ class MonochromaticWilsonLoss(WilsonLoss):
 
         self.init_log_G = init_log_G
         self._apply_lp = lp_correction
+        self.wilson_bg_group_key = wilson_bg_group_key
 
         # Global G parameter used when image_level_wilson=False.
         self.raw_G = nn.Parameter(torch.tensor(float(init_log_G)))
@@ -160,12 +173,14 @@ class MonochromaticWilsonLoss(WilsonLoss):
         device: torch.device,
     ) -> Tensor:
         if self.image_level_wilson:
-            if "image_id" not in metadata:
+            group_key = self.wilson_bg_group_key
+            if group_key not in metadata:
                 raise ValueError(
-                    "image_level_wilson=True requires metadata['image_id']."
+                    f"image_level_wilson=True requires "
+                    f"metadata['{group_key}']."
                 )
 
-            image_id = metadata["image_id"].to(device).long()
+            image_id = metadata[group_key].to(device).long()
 
             B, G = self._get_image_B_G(image_id)
         else:

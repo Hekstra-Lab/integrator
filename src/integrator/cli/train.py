@@ -346,17 +346,42 @@ def main():
 
     loss_args = cfg.setdefault("loss", {}).setdefault("args", {})
     if loss_args.get("image_level_wilson", False):
-        if data_loader.n_images is None:
-            raise ValueError(
-                "image_level_wilson=True requires image_id metadata."
-            )
-
-        loss_args["n_images"] = data_loader.n_images
-
-        logger.info(
-            "Detected n_image=%d from the data module",
-            data_loader.n_images,
+        # Wilson-BG-collision controlled experiment (Control B): when
+        # wilson_bg_init == "cctbx_by_frame", size the per-group
+        # embeddings from n_physical_frames (one group per source_refl)
+        # instead of n_images (one group per image_id). For every other
+        # value of wilson_bg_init (including the EXISTING "cctbx" value
+        # and None), this is byte-for-byte the EXISTING, UNCHANGED
+        # production behavior: n_images is used exactly as before.
+        use_physical_frames = (
+            loss_args.get("wilson_bg_init") == "cctbx_by_frame"
         )
+
+        if use_physical_frames:
+            if data_loader.n_physical_frames is None:
+                raise ValueError(
+                    "wilson_bg_init='cctbx_by_frame' requires "
+                    "physical_frame_id metadata (see "
+                    "augment_metadata_with_physical_frame_id.py)."
+                )
+            loss_args["n_images"] = data_loader.n_physical_frames
+            logger.info(
+                "Detected n_physical_frames=%d from the data module "
+                "(wilson_bg_init=cctbx_by_frame)",
+                data_loader.n_physical_frames,
+            )
+        else:
+            if data_loader.n_images is None:
+                raise ValueError(
+                    "image_level_wilson=True requires image_id metadata."
+                )
+
+            loss_args["n_images"] = data_loader.n_images
+
+            logger.info(
+                "Detected n_image=%d from the data module",
+                data_loader.n_images,
+            )
 
     tags = [
         cfg["integrator"]["name"],

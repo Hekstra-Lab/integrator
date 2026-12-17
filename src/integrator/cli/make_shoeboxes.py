@@ -2169,6 +2169,68 @@ def _add_image_id_metadata(metadata_path: Path):
     print(f"n_images = {len(unique)}")
 
 
+def _add_physical_frame_id_metadata(metadata_path: Path):
+    """Add compact physical_frame_id and n_physical_frames to metadata.npy.
+
+    Wilson-BG-collision controlled experiment (Control B).
+
+    Why this exists:
+        image_id (see _add_image_id_metadata above) is derived from
+        image_num, which for MFX --mfx mode is read from the .expt JSON's
+        single_file_indices value. That value is a PER-RUN-LOCAL integer
+        with no run identity encoded in it, so the SAME image_num (and
+        therefore the same image_id) can be shared by multiple physically
+        distinct detector frames originating from different runs (e.g.
+        r0271_idx-data_01418_integrated.refl and
+        r0284_idx-data_01418_integrated.refl can both have image_num=1418
+        and therefore collide under one image_id).
+
+        physical_frame_id instead groups by source_refl, the exact
+        filename of the .refl file, which is a true 1:1 identifier for one
+        physical detector frame regardless of which run produced it. Two
+        reflections can only share a physical_frame_id if they truly came
+        from the same .refl file.
+
+    This should run only after merge_mfx_chunks(...) has created the final
+    metadata.npy (same timing requirement as _add_image_id_metadata, for
+    the same reason: a per-chunk pass could restart compact IDs at 0 and
+    create inconsistent IDs in the merged dataset).
+
+    This function is purely ADDITIVE: it does not read or modify
+    image_num/image_id/n_images in any way. It is never called from the
+    main make_shoeboxes.py extraction flow (run_mfx/run_mfx_combined) --
+    it is intended to be invoked as a one-off, explicitly-reviewed
+    augmentation step against an EXISTING metadata.npy, so that the
+    underlying shoebox pixel data (counts.npy/masks.npy) never needs to
+    be regenerated to run this controlled experiment.
+    """
+    metadata = np.load(metadata_path, allow_pickle=True).item()
+
+    if "source_refl" not in metadata:
+        raise KeyError("metadata.npy does not contain source_refl")
+
+    source_refl = np.asarray(metadata["source_refl"])
+
+    unique = np.array(sorted(set(source_refl.tolist())))
+    refl_to_id = {refl: i for i, refl in enumerate(unique)}
+
+    metadata["physical_frame_id"] = np.array(
+        [refl_to_id[x] for x in source_refl.tolist()],
+        dtype=np.int64,
+    )
+
+    metadata["n_physical_frames"] = np.full(
+        len(source_refl),
+        len(unique),
+        dtype=np.int64,
+    )
+
+    np.save(metadata_path, metadata)
+
+    print("added physical_frame_id to metadata.npy")
+    print(f"n_physical_frames = {len(unique)}")
+
+
 def _mfx_metadata_rows_to_luis_dict(metadata_rows, test_fraction, global_start=0):
     """Convert MFX per-reflection metadata rows into Luis-style metadata.npy.
 

@@ -485,29 +485,65 @@ def _get_loss_module(
     # cached .npy file.  It is NOT a loss constructor argument, so it must be
     # popped before loss_cls(**kwargs) is called, otherwise the loss will see
     # an unexpected keyword argument and raise TypeError.
+    #
+    # Wilson-BG-collision controlled experiment:
+    #   wilson_bg_init == "cctbx"            -> Control A (EXISTING,
+    #                                            UNCHANGED production
+    #                                            behavior): group_by
+    #                                            image_id, artifact
+    #                                            wilson_bg_running_sums.npy
+    #   wilson_bg_init == "cctbx_by_frame"    -> Control B (NEW): group_by
+    #                                            physical_frame_id,
+    #                                            artifact
+    #                                            wilson_bg_running_sums_
+    #                                            by_frame.npy
+    # Both branches below mirror prepare_wilson_bg.py's _GROUPING_PRESETS
+    # exactly, so the two modules stay in sync.
     wilson_bg_init = kwargs.pop("wilson_bg_init", None)
 
+    _WILSON_BG_ARTIFACTS = {
+        "cctbx": ("wilson_bg_running_sums.npy", "image_id", "n_images"),
+        "cctbx_by_frame": (
+            "wilson_bg_running_sums_by_frame.npy",
+            "physical_frame_id",
+            "n_physical_frames",
+        ),
+    }
+
     wilson_bg_init_path = None
-    if kwargs.get("image_level_wilson", False) and wilson_bg_init == "cctbx":
-        wilson_bg_path = Path(data_dir) / "wilson_bg_running_sums.npy"
+    wilson_bg_group_key = "image_id"  # default; unchanged for Control A
+    if (
+        kwargs.get("image_level_wilson", False)
+        and wilson_bg_init in _WILSON_BG_ARTIFACTS
+    ):
+        artifact_fname, wilson_bg_group_key, n_groups_key = (
+            _WILSON_BG_ARTIFACTS[wilson_bg_init]
+        )
+        wilson_bg_path = Path(data_dir) / artifact_fname
         if not wilson_bg_path.exists():
             raise FileNotFoundError(
-                f"wilson_bg_init=cctbx but {wilson_bg_path} does not exist.\n"
+                f"wilson_bg_init={wilson_bg_init!r} but {wilson_bg_path} "
+                "does not exist.\n"
                 "fit_wilson_bg_from_chunks() is called before this point in "
                 "train.py, so a missing file means something went wrong.\n"
-                "Check that image_id and intensity.sum.value are present in "
-                "the chunk metadata.npz (see Open Questions Q1, Q2 in the "
-                "plan notes)."
+                f"Check that {wilson_bg_group_key} and intensity.sum.value "
+                "are present in the chunk metadata.npz (see Open Questions "
+                "Q1, Q2 in the plan notes)."
             )
         wilson_bg_init_path = str(wilson_bg_path)
         logger.info(
-            "Per-image Wilson B/G init: loading from %s", wilson_bg_path
+            "Per-image Wilson B/G init: loading from %s (group_by=%s)",
+            wilson_bg_path,
+            wilson_bg_group_key,
         )
 
     # Inject the resolved path so the loss constructor receives it.
     # wilson_bg_trainable is already in kwargs from the YAML (defaults to True)
     # and flows through to loss_cls(**kwargs) naturally — no manual injection.
     kwargs["wilson_bg_init_path"] = wilson_bg_init_path
+    # wilson_bg_group_key defaults to "image_id" (Control A, unchanged)
+    # unless wilson_bg_init == "cctbx_by_frame" (Control B).
+    kwargs["wilson_bg_group_key"] = wilson_bg_group_key
 
     valid_keys = _valid_loss_keys(loss_cls)
     unknown = set(kwargs) - valid_keys

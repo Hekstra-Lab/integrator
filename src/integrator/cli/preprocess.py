@@ -111,6 +111,16 @@ _EXTRA_SAVE_COLS = [
     "source_refl",  # MFX write-back: source .refl filename (string)
     "source_expt",  # MFX write-back: source .expt filename (string)
     "wavelength",  # polychromatic loss
+    # Wilson-BG-collision controlled experiment (Control B): a per-row
+    # integer identifying one physical detector frame via source_refl,
+    # distinct from image_id (which can collide across runs -- see
+    # make_shoeboxes.py:_add_physical_frame_id_metadata). Carried through
+    # ONLY when present in the source metadata.npy (i.e. only datasets
+    # that were explicitly augmented via
+    # augment_metadata_with_physical_frame_id.py will have this column;
+    # existing production metadata.npy files are unaffected since they
+    # do not have this key, so this entry is a no-op for them).
+    "physical_frame_id",
 ]
 
 # Mode B defaults
@@ -371,6 +381,13 @@ class ScanResult:
     numeric_columns: list[str]  # ordered list of numeric/bool column names
     string_columns: list[str]  # ordered list of string column names
     n_images: int | None
+    # Wilson-BG-collision controlled experiment (Control B): mirrors
+    # n_images exactly, but computed from physical_frame_id instead of
+    # image_id. None when physical_frame_id is absent from the source
+    # metadata (i.e. for every existing/unaugmented production dataset --
+    # this field is purely additive and does not affect n_images/Control A
+    # in any way).
+    n_physical_frames: int | None
     n_valid: int
     n_train: int
     n_val: int
@@ -634,6 +651,24 @@ def _pass1_scan(
             "Training will fail at startup if image_level_wilson=True."
         )
 
+    # ── n_physical_frames: physical_frame_id only ───────────────────────────
+    # Wilson-BG-collision controlled experiment (Control B). Mirrors the
+    # n_images computation above exactly, but keyed on physical_frame_id
+    # instead of image_id. physical_frame_id is absent from every existing
+    # production metadata.npy (it is only added by the explicit
+    # augment_metadata_with_physical_frame_id.py script), so
+    # n_physical_frames is None for all unaugmented/default datasets --
+    # this has zero effect on Control A / existing behavior.
+    n_physical_frames = None
+    if "physical_frame_id" in reference:
+        n_physical_frames = (
+            int(_to_np(reference["physical_frame_id"]).max()) + 1
+        )
+        logger.info(
+            "physical_frame_id found in metadata.npy; n_physical_frames=%d",
+            n_physical_frames,
+        )
+
     return ScanResult(
         valid_indices=valid_indices,
         refl_ids_valid=refl_ids_valid,
@@ -646,6 +681,7 @@ def _pass1_scan(
         numeric_columns=numeric_columns,
         string_columns=string_columns,
         n_images=n_images,
+        n_physical_frames=n_physical_frames,
         n_valid=n_valid,
         n_train=n_train,
         n_val=n_val,
@@ -670,6 +706,9 @@ def _pass2_write_chunks(
     infos: list[dict] = []
 
     has_image_id = "image_id" in reference
+    # Wilson-BG-collision controlled experiment (Control B). False for
+    # every existing/unaugmented production dataset.
+    has_physical_frame_id = "physical_frame_id" in reference
 
     for i in range(n_chunks):
         start = i * chunk_size
@@ -731,6 +770,19 @@ def _pass2_write_chunks(
             min_image_id = None
             max_image_id = None
 
+        # ── Per-chunk physical-frame statistics (Control B; mirrors the
+        # image_id block above exactly, keyed on physical_frame_id) ──────────
+        if has_physical_frame_id:
+            chunk_frame_ids = _to_np(reference["physical_frame_id"])[rows]
+            unique_frames = np.unique(chunk_frame_ids)
+            n_unique_physical_frames: int | None = int(len(unique_frames))
+            min_physical_frame_id: int | None = int(unique_frames.min())
+            max_physical_frame_id: int | None = int(unique_frames.max())
+        else:
+            n_unique_physical_frames = None
+            min_physical_frame_id = None
+            max_physical_frame_id = None
+
         n_tr = int(scan.is_train[start:end].sum())
         n_va = int(scan.is_val[start:end].sum())
         infos.append(
@@ -742,6 +794,9 @@ def _pass2_write_chunks(
                 "n_unique_images": n_unique_images,
                 "min_image_id": min_image_id,
                 "max_image_id": max_image_id,
+                "n_unique_physical_frames": n_unique_physical_frames,
+                "min_physical_frame_id": min_physical_frame_id,
+                "max_physical_frame_id": max_physical_frame_id,
             }
         )
 
@@ -774,6 +829,10 @@ def _write_manifest(
         "n_train": scan.n_train,
         "n_val": scan.n_val,
         "n_images": scan.n_images,
+        # Wilson-BG-collision controlled experiment (Control B). None for
+        # every existing/unaugmented production dataset -- purely
+        # additive, does not affect n_images / Control A.
+        "n_physical_frames": scan.n_physical_frames,
         "transform": scan.transform,
         "n_bins": n_bins,
         "numeric_columns": scan.numeric_columns,
