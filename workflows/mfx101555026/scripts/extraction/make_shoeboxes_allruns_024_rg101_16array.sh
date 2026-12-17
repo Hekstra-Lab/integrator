@@ -24,8 +24,14 @@ cd /sdf/home/t/thaoh/s3df_practice/integrator
 
 BASE=/sdf/scratch/lcls/ds/prj/prjlumine22/scratch/thaoh/mfx101555026_cctbx
 DATA_DIR=$BASE/all_runs_269_289_no275_024_rg101_integrated
-OUT_BASE=$BASE/mfx_shoebox_allruns_269_289_no275_024_rg101_chunks
-MASK=$BASE/masks/r0269_pam_stddev_border2_combined.mask
+# Defaults reproduce the July 2026 full-data extraction. Override for a new
+# extraction (e.g. the panel-13 defect mask) WITHOUT touching the old outputs:
+#   sbatch --export=ALL,OUT_BASE=$BASE/<new>_chunks,MASK=$BASE/masks/<new>.mask <this script>
+# Then merge with merge_allruns_024_rg101_shoebox_chunks.sbatch, which assigns
+# the global image_id from source_refl. Each task's own image_id is task-local
+# and is always recomputed by the merge.
+OUT_BASE=${OUT_BASE:-$BASE/mfx_shoebox_allruns_269_289_no275_024_rg101_chunks}
+MASK=${MASK:-$BASE/masks/r0269_pam_stddev_border2_combined.mask}
 
 mkdir -p "$OUT_BASE"
 mkdir -p "$BASE/logs"
@@ -59,6 +65,11 @@ echo "COUNT=$COUNT"
 echo "DATA_DIR=$DATA_DIR"
 echo "OUT_DIR=$OUT_DIR"
 echo "MASK=$MASK"
+
+if [ -e "$OUT_DIR/metadata.npy" ]; then
+    echo "REFUSING: $OUT_DIR already has a completed extraction (metadata.npy)."
+    exit 1
+fi
 
 if [ "$COUNT" -le 0 ]; then
     echo "No files assigned to this task. Exiting."

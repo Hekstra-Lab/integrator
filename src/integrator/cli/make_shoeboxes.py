@@ -2115,8 +2115,13 @@ def _add_image_id_metadata(metadata_path: Path):
     Grouping key: assigns one unique, sequential image_id per physical
     detector frame.
 
-      - If source_refl is present (MFX --mfx / --mfx-combined mode),
-        image_id is derived from source_refl, the exact .refl filename.
+      - If source_refl is present (MFX --mfx mode), image_id is derived
+        from source_refl, the exact .refl filename
+        (integrator.cli.utils.image_ids.assign_image_ids_from_source_refl)
+        and validated (dense, one-to-one, one frame per source_refl).
+        In --mfx-combined mode source_refl is the COMBINED file name, which
+        holds many frames; validation then raises instead of silently
+        giving all of them one image_id.
         source_refl is a true 1:1 identifier for one physical detector
         frame regardless of which run produced it. image_num (the .expt
         JSON's single_file_indices value) is PER-RUN-LOCAL and can
@@ -2133,22 +2138,41 @@ def _add_image_id_metadata(metadata_path: Path):
     metadata.npy. Do not run it inside each chunk, because each chunk may
     restart image IDs from 0 and create inconsistent IDs in the merged dataset.
     """
+    from integrator.cli.utils.image_ids import (
+        assign_image_ids_from_source_refl,
+        validate_image_ids,
+    )
+
     metadata = np.load(metadata_path, allow_pickle=True).item()
 
     if "source_refl" in metadata:
-        key_values = np.asarray(metadata["source_refl"]).tolist()
+        # Shared implementation (also used by the MFX full-data merge script);
+        # identical to enumerate(sorted(set(source_refl))).
+        image_id, n_unique, _ = assign_image_ids_from_source_refl(metadata["source_refl"])
+        # Fail loudly if the IDs are not a dense 1:1 map of source_refl, or if one
+        # source_refl holds several frames (image_num values). The latter is the
+        # --mfx-combined case, where source_refl is the combined file name and
+        # would otherwise silently merge many frames into one image_id.
+        validate_image_ids(
+            image_id,
+            metadata["source_refl"],
+            frame_index=metadata.get("image_num"),
+        )
+        metadata["image_id"] = image_id
+        unique = range(n_unique)  # only len(unique) is used below
+        key_values = image_id
     else:
         if "image_num" not in metadata:
             raise KeyError("metadata.npy does not contain source_refl or image_num")
         key_values = np.asarray(metadata["image_num"]).astype(np.int64).tolist()
 
-    unique = sorted(set(key_values))
-    key_to_id = {key: i for i, key in enumerate(unique)}
+        unique = sorted(set(key_values))
+        key_to_id = {key: i for i, key in enumerate(unique)}
 
-    metadata["image_id"] = np.array(
-        [key_to_id[x] for x in key_values],
-        dtype=np.int64,
-    )
+        metadata["image_id"] = np.array(
+            [key_to_id[x] for x in key_values],
+            dtype=np.int64,
+        )
     """
     Ex (MFX, grouped by source_refl):
     source_refl = [
