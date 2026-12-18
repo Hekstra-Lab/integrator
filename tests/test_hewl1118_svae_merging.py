@@ -570,3 +570,37 @@ def test_lorentz_d2_config_fixes_d2_in_the_scale_drops_d_from_the_mlp_and_trains
             if p.requires_grad and n.startswith(("encoders.", "scale_fn."))
             and (p.grad is None or float(p.grad.abs().sum()) == 0)]
     assert not dead, dead
+
+
+@pytest.mark.parametrize("base", ["enc", "enc_lorentz_d2"])
+def test_ema_configs_differ_only_in_the_trainer_ema_and_checkpoint_the_average(base, tmp_path):
+    """`_enc_ema`, `_enc_lorentz_d2_ema`: the base with trainer.ema_decay 0.9999 from epoch 40 and nothing else."""
+    import yaml
+
+    from integrator.callbacks.ema import ParameterEMA
+    from integrator.utils.factory_utils import construct_trainer
+
+    cfg = yaml.safe_load((CONFIGS / f"hewl1118_svae_merging_mlp_streak_pose_{base}_ema.yaml").read_text())
+    ref = yaml.safe_load((CONFIGS / f"hewl1118_svae_merging_mlp_streak_pose_{base}.yaml").read_text())
+    assert (cfg["trainer"].pop("ema_decay"), cfg["trainer"].pop("ema_start_epoch")) == (0.9999, 40)
+    assert cfg == ref
+    cfg = yaml.safe_load((CONFIGS / f"hewl1118_svae_merging_mlp_streak_pose_{base}_ema.yaml").read_text())
+    cfg["trainer"].update(accelerator="cpu", logger=False)
+    assert any(isinstance(c, ParameterEMA) for c in construct_trainer(cfg).callbacks)
+    # a 2-epoch CPU fit with the average starting at epoch 1. The epoch checkpoints, which the scoring
+    # chain reads, hold the average as state_dict and the live parameters under current_model_state.
+    from pytorch_lightning.callbacks import ModelCheckpoint
+
+    cfg["trainer"].update(max_epochs=2, check_val_every_n_epoch=1, ema_start_epoch=1, ema_decay=0.5)
+    torch.manual_seed(0)
+    model = construct_integrator(cfg)
+    batches = [_batch(seed=s) for s in range(3)]
+    loader = torch.utils.data.DataLoader(batches, batch_size=None, collate_fn=lambda x: x)
+    ckpt = ModelCheckpoint(dirpath=tmp_path, filename="{epoch:04d}", save_top_k=-1, save_on_train_epoch_end=True)
+    t = construct_trainer(cfg, callbacks=[ckpt])
+    t.fit(model, loader, torch.utils.data.DataLoader(batches[:1], batch_size=None, collate_fn=lambda x: x))
+    ck = torch.load(tmp_path / "epoch=0001.ckpt", map_location="cpu", weights_only=False)
+    sd, live = ck["state_dict"], ck["current_model_state"]
+    names = [n for n, p in model.named_parameters() if n.startswith("scale_fn.")]
+    assert names and all(torch.isfinite(sd[n]).all() for n in names)
+    assert any(not torch.equal(sd[n], live[n]) for n in names)
