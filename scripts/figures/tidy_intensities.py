@@ -80,6 +80,8 @@ def main() -> int:
             continue
         sub = (df.select(WANT)
                .rename({"refl_ids": "refl_id"})
+               # Float64 throughout with KEYS, so the null reference columns stack
+               .cast({c: pl.Float64 for c in WANT if c != "refl_ids"} if _keys else {})
                .with_columns(pl.lit(arm).alias("method"),
                              pl.lit(DATASET).alias("dataset")))
         if REFERENCE and not frames:
@@ -89,6 +91,7 @@ def main() -> int:
                    .rename({"refl_ids": "refl_id",
                             REFERENCE_COLUMNS[0]: _keys[0],
                             REFERENCE_COLUMNS[1]: _keys[1]})
+                   .cast({_keys[0]: pl.Float64, _keys[1]: pl.Float64, "d": pl.Float64})
                    .with_columns(pl.lit(REFERENCE).alias("method"),
                                  pl.lit(DATASET).alias("dataset")))
             for k in _keys[2:]:
