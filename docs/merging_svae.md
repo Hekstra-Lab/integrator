@@ -324,13 +324,23 @@ tolerates, and Friedel mates sit at different azimuths by construction.
 `chebyshev_scale.py:762` adds $\log f_P$ where $f_P = 1/P$ is the *correction*,
 so the azimuthal dependence is inverted.
 
-**The Lorentz factor is a gauge and need not be applied at all.**
-$\lambda^4/(2\sin^2\theta) = 2d^2\lambda^2$ at fixed $d$: a $\lambda$-power the
-spectrum absorbs times a $d$-gauge the intensities absorb.  `chebyshev_scale.py:759`
-uses $\sin^2 2\theta$, which is wrong in form and direction, but it has never
-been enabled, and the non-absorbable residue is only 0.6% rms -- an earlier
-note here said 8%, which was the full swing at one resolution rather than the
-part no gauge can take.
+**The Lorentz $d^2$ is a gauge of the likelihood and must still be fixed in the scale.**
+$\lambda^4/(2\sin^2\theta) = 2d^2\lambda^2$: a $\lambda^2$ that the spectrum absorbs, times a $d^2$ that is constant within a reflection.
+The likelihood cannot separate the $d^2$ from $I_h$; only the Wilson prior can, and its mean $G\exp(-B/2d^2)$ is linear in $1/d^2$ in the log, while $2\ln d$ is not.
+So with $d$ a free input to the scale nothing determines the factor, and where training leaves it is where the merged intensity carries it.
+Phenix's overall scale and $B$ absorb only the part linear in $1/d^2$; the rest stays in the exported $I$.
+The Wilson prior is over $|F_h|^2$, the observation with every measurement factor removed, so the Lorentz factor belongs in the scale and $\epsilon$ in the prior.
+An earlier version of this paragraph said the factor "need not be applied at all"; that holds for the likelihood only.
+
+Measured:
+
+- DHFR sim, `scale_known_lorentz_d2` (below, "Lorentz $d^2$ and the spectrum's representation"): fitted $B$ 16.5 to 2.0 Å², CC I against truth 0.488 to 0.898, mean peak 2.32 to 2.92, R-free unchanged.
+- hewl_1118 `_enc` (poly_66452301): over 1.8-3.4 Å the merged $I/|F_\mathrm{calc}|^2$, its line in $1/d^2$ removed, goes as $d^{1.99}$ (`fig_resolution_curve.py`).
+- The same run's rb export with `--merged-rb-lorentz-d2` ($J/(s\,d^2)$): R-free F/I 0.1801/0.1819 to 0.1642/0.1646, mean anomalous peak 7.02 to 9.37, iodine 10.41 to 15.15. careless's scale on the same $J$ gives 0.1701, 9.12, 15.73.
+- $J/(s\,d^2)$ merged from five trained runs (`swap_iobs/lorentz_arms`, F refinement): R-free 0.1647-0.1675 against 0.1718-0.1807, mean peak 8.10-9.83 against 5.05-8.85. Part of the run-to-run spread in peaks was this factor.
+- `svae_merging_lorentz_d2` fixes it during training: $\log s = 2\ln d + \mathrm{MLP}(\lambda, x, y) + $ per-image offset, $d$ removed from the MLP.
+
+`chebyshev_scale.py`'s `LaueSpectralScale(lorentz=True)` uses $\sin^2 2\theta$, which is wrong in form and direction; it has never been enabled.
 
 **A free radial term makes the spectrum unidentifiable.** On a still
 $\lambda = 2d\sin\theta(r)$, so $\{f(\lambda)\} \oplus \{g(r)\} \oplus \{c(d)\}$
