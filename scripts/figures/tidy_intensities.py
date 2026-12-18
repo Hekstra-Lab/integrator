@@ -13,6 +13,20 @@ of file `pull_figdata.sh` is for, where the parquets are gigabytes.
 
 Usage:
     DATASET=hewl_1118 python tidy_intensities.py <out.csv> <run-dir>...
+
+Options, all off by default so the call above is unchanged:
+
+- `PARQUET=<path>` reads `<run-dir>/<path>` instead of the newest prediction
+  parquet, e.g. `epoch_0059/pred.parquet` in an rb export directory.
+- `KEYS=a,b,...` replaces the columns kept (`refl_ids` and `d` are always kept).
+- `REFERENCE=<name>` adds the reference integrator the shoeboxes were cut
+  from as one more method, read from the first run's parquet:
+  `intensity.sum.value` and `background.sum.value` (laue.integrate's I and
+  per-pixel background, carried row for row) are written under the first
+  two names of `KEYS`, so both integrators share the columns a figure reads.
+
+    DATASET=dhfr_1117 PARQUET=epoch_0059/pred.parquet KEYS=i_rb,qbg_mean \\
+        REFERENCE=laue_integrate python tidy_intensities.py out.csv <export-dir>...
 """
 
 from __future__ import annotations
@@ -22,7 +36,12 @@ import os
 import sys
 
 DATASET = os.environ.get("DATASET", "")
-WANT = ("refl_ids", "qi_mean", "qi_var", "d")
+PARQUET = os.environ.get("PARQUET", "")
+_keys = [k for k in os.environ.get("KEYS", "").split(",") if k]
+WANT = (("refl_ids", *_keys, "d") if _keys
+        else ("refl_ids", "qi_mean", "qi_var", "d"))
+REFERENCE = os.environ.get("REFERENCE", "")
+REFERENCE_COLUMNS = ("intensity.sum.value", "background.sum.value")
 
 
 def latest_parquet(run_dir: str) -> str | None:
@@ -50,8 +69,8 @@ def main() -> int:
     frames = []
     for run in runs:
         arm = os.path.basename(run.rstrip("/"))
-        path = latest_parquet(run)
-        if path is None:
+        path = (os.path.join(run, PARQUET) if PARQUET else latest_parquet(run))
+        if path is None or not os.path.exists(path):
             print(f"  {arm}: no prediction parquet")
             continue
         df = pl.read_parquet(path)
@@ -63,6 +82,19 @@ def main() -> int:
                .rename({"refl_ids": "refl_id"})
                .with_columns(pl.lit(arm).alias("method"),
                              pl.lit(DATASET).alias("dataset")))
+        if REFERENCE and not frames:
+            if len(_keys) < 2:
+                raise SystemExit("REFERENCE needs two KEYS: intensity, background")
+            ref = (df.select(["refl_ids", *REFERENCE_COLUMNS, "d"])
+                   .rename({"refl_ids": "refl_id",
+                            REFERENCE_COLUMNS[0]: _keys[0],
+                            REFERENCE_COLUMNS[1]: _keys[1]})
+                   .with_columns(pl.lit(REFERENCE).alias("method"),
+                                 pl.lit(DATASET).alias("dataset")))
+            for k in _keys[2:]:
+                ref = ref.with_columns(pl.lit(None, dtype=pl.Float64).alias(k))
+            frames.append(ref.select(sub.columns))
+            print(f"  {REFERENCE}: {ref.height:,} reflections from {arm}'s parquet")
         frames.append(sub)
         print(f"  {arm}: {sub.height:,} reflections from "
               f"{os.path.basename(path)}")
