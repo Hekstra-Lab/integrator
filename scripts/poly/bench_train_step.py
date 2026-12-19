@@ -1,6 +1,7 @@
 """Seconds per training step of a config, split into data loading and GPU compute, at several mc_samples.
 
-Builds the integrator and the data module through the factory, as training does, and for each value in
+Builds the integrator and the data module with `integrator.cli.train`'s own setup (dataset defaults, resolved
+config, priors, binning labels, TF32 matmuls), and for each value in
 --mc-samples times, after --warmup steps:
 
     loader   iterating the train DataLoader and moving each batch to the GPU, no model
@@ -12,7 +13,7 @@ compute loop. One CSV row per (mc_samples, phase); `full` > `compute` means the 
 The model starts from initialisation, so the numbers describe the cost of a step, not of a trained model.
 
     python scripts/poly/bench_train_step.py --config configs/poly/<arm>.yaml --mc-samples 50 8 1 --out bench.csv
-    [--tf32] [--compile] [--batch-size N]
+    [--compile] [--batch-size N]
 
 Under nsys: nsys profile -t cuda,nvtx -o <out> python scripts/poly/bench_train_step.py ... --steps 30; each timed
 phase is wrapped in an NVTX range named "<phase> mc=<n>".
@@ -27,9 +28,19 @@ import time
 from pathlib import Path
 
 import torch
-import yaml
 
-from integrator.utils.factory_utils import construct_data_loader, construct_integrator
+from integrator.utils import (
+    apply_dataset_defaults,
+    construct_data_loader,
+    construct_integrator,
+    inject_binning_labels,
+    load_config,
+    prepare_bg_prior,
+    prepare_global_priors,
+    prepare_per_bin_priors,
+    prepare_profile_basis,
+    resolve_config,
+)
 
 
 def to_device(x, device):
@@ -60,20 +71,23 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=200)
     ap.add_argument("--warmup", type=int, default=20)
     ap.add_argument("--batch-size", type=int, default=None)
-    ap.add_argument("--tf32", action="store_true", help="torch.set_float32_matmul_precision('high')")
     ap.add_argument("--compile", action="store_true", help="torch.compile the model's _step")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
 
-    if a.tf32:
-        torch.set_float32_matmul_precision("high")
+    torch.set_float32_matmul_precision("high")  # as integrator.cli.train
     dev = torch.device("cuda")
-    base = yaml.safe_load(a.config.read_text())
+    base = resolve_config(apply_dataset_defaults(load_config(a.config)))
     if a.batch_size:
         base["data_loader"]["args"]["batch_size"] = a.batch_size
+    prepare_profile_basis(base)
+    prepare_bg_prior(base)
+    prepare_per_bin_priors(base)
+    prepare_global_priors(base)
     t0 = time.perf_counter()
     dm = construct_data_loader(base)
     dm.setup()
+    inject_binning_labels(dm, base)
     print(f"data setup {time.perf_counter() - t0:.1f} s", flush=True)
     clip = (base.get("trainer") or {}).get("gradient_clip_val")
 
