@@ -142,3 +142,20 @@ def test_detnoise_cell_trains_and_exports_through_the_factory(prefix):
         pred = m.predict_step(batch, 0)
     assert torch.isfinite(pred["i_rb"]).all() and (pred["var_rb"] > 0).all()
     assert (pred["rb_pedestal"] == 10.0).all()
+
+
+GEOMFIX = "dhfr_1117_geomfix_2x2_svae_bg_streak_pose.yaml"  # predictions from laue.refine with the distance free
+
+
+def test_geomfix_cell_differs_from_its_tutorial_cell_only_in_dataset_values():
+    g = _load(REPO / "configs" / "poly" / GEOMFIX)
+    t = _load(REPO / "configs" / "poly" / GEOMFIX.replace("geomfix", "tut"))
+    assert _strip_dataset_keys(g) == _strip_dataset_keys(t)
+    assert g["data_loader"]["args"]["data_dir"].endswith("dhfr_1117/shoeboxes_25_geomfix")
+    assert g["data_loader"]["args"]["data_dir"] == g["data_loader"]["args"]["shoebox_file_names"]["data_dir"]
+    assert g["loss"]["args"]["beam_center"] == g["surrogates"]["qp"]["args"]["beam_center"] == [1971.6, 1969.3]
+    assert (g["loss"]["args"]["init_G"], g["loss"]["args"]["init_B"]) == (1123.6, 13.6)
+
+
+def test_geomfix_cell_trains_through_the_factory():
+    test_1117_cell_trains_through_the_factory(GEOMFIX)
