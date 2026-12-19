@@ -259,6 +259,136 @@ class StreakPoseProfileSurrogate(nn.Module):
         )
 
 
+def _hermite_orders(order: int) -> list[tuple[int, int]]:
+    """(m, n) with m + n <= order, by total order then m."""
+    return [(m, t - m) for t in range(order + 1) for m in range(t, -1, -1)]
+
+
+def _hermite_e(n: int, x: Tensor) -> Tensor:
+    """Probabilists' Hermite polynomial He_n(x) by the three-term recurrence."""
+    h0, h1 = torch.ones_like(x), x
+    if n == 0:
+        return h0
+    for k in range(1, n):
+        h0, h1 = h1, x * h1 - k * h0
+    return h1
+
+
+class StreakPoseResidualProfile(StreakPoseProfileSurrogate):
+    """`streak_pose_profile` with a Hermite-function redistribution of mass in the frame of the posed axis.
+
+        log p = log(sum_k w_k G_k + floor) + sum_j b_j phi_j(u / s_u, v / s_v),   softmax over valid pixels
+        phi_j(u', v') = He_m(u') He_n(v') exp(-(u'^2 + v'^2) / 4) / sqrt(m! n!),   m + n <= `residual_order`
+        b = beta(m) + residual_sd * z_b,   q(z_b | x) = N(mu(x), s(x)^2),   p(z_b) = N(0, I)
+
+    u, v are the pixel offsets along and across the posed axis about the posed centre, exactly as
+    in the parent, and s_u, s_v the mixture's weight-averaged widths, sqrt(sum_k w_k (a_k^2 + 1/12))
+    and the same in c, so the correction follows the axis and scales with the spot. Odd orders move
+    mass to one side of the centre (a comet tail, or none), even orders flatten or sharpen it.
+
+    beta(m) is an MLP of the nine geometry features: the systematic redistribution at a detector
+    position and wavelength, and what a reflection too faint to move z_b falls back on. z_b is the
+    reflection's own deviation, from the same encoder output x as the pose; its KL joins the pose's.
+    The latent is z = (z_u, z_v, z_psi, z_b), so the parent's `forward` (sampling, KL against
+    N(0, I), the mean profile at q's mean) applies unchanged.
+
+    beta's last layer and the z_b head start at weights of sd 1e-3 and zero bias, so at
+    initialisation b = residual_sd * z_b with z_b ~ q = N(0, 1) and the KL is 0, as for the pose.
+
+    Args (beyond the parent's):
+        residual_order: Highest total Hermite order m + n; (order + 1)(order + 2) / 2 functions.
+        residual_sd: Prior sd of each coefficient's per-reflection deviation, in log-profile units.
+    """
+
+    def __init__(
+        self,
+        input_dim: int = 32,
+        beam_center=None,
+        output_dim: int = 625,
+        profile_shape=None,
+        lambda_min: float | None = None,
+        lambda_max: float | None = None,
+        n_components: int = 3,
+        init_grid_scale: float = 1.0,
+        max_shift: float = 2.0,
+        base_floor: float = 1e-3,
+        geom_hidden: int = 32,
+        pose_sd_u: float = 1.0,
+        pose_sd_v: float = 1.0,
+        pose_sd_psi_deg: float = 3.0,
+        residual_order: int = 3,
+        residual_sd: float = 0.5,
+    ) -> None:
+        super().__init__(
+            input_dim=input_dim, beam_center=beam_center, output_dim=output_dim, profile_shape=profile_shape,
+            lambda_min=lambda_min, lambda_max=lambda_max, n_components=n_components,
+            init_grid_scale=init_grid_scale, max_shift=max_shift, base_floor=base_floor, geom_hidden=geom_hidden,
+            pose_sd_u=pose_sd_u, pose_sd_v=pose_sd_v, pose_sd_psi_deg=pose_sd_psi_deg,
+        )
+        if residual_order < 0 or residual_sd <= 0:
+            raise ValueError("residual_order must be >= 0 and residual_sd > 0")
+        self.orders = _hermite_orders(int(residual_order))
+        self.J = J = len(self.orders)
+        self.residual_sd = float(residual_sd)
+        self.register_buffer("_herm_norm", torch.tensor(
+            [1.0 / math.sqrt(math.factorial(m) * math.factorial(n)) for m, n in self.orders]),
+            persistent=False)
+
+        self.residual_mean_head = nn.Sequential(
+            nn.Linear(N_GEOM_FEATURES, geom_hidden),
+            nn.SiLU(),
+            nn.Linear(geom_hidden, J),
+        )
+        nn.init.normal_(self.residual_mean_head[-1].weight, std=1e-3)
+        nn.init.zeros_(self.residual_mean_head[-1].bias)
+
+        self.residual_head = nn.Linear(int(input_dim), 2 * J)
+        nn.init.normal_(self.residual_head.weight, std=1e-3)
+        with torch.no_grad():
+            self.residual_head.bias.copy_(torch.tensor([0.0] * J + [math.log(math.expm1(1.0))] * J))
+
+    def posterior(self, x: Tensor) -> Normal:
+        """q(z | x), batch shape (B, 3 + J): the pose's three coordinates, then z_b."""
+        mu_p, raw_p = self.pose_head(x).chunk(2, -1)
+        mu_b, raw_b = self.residual_head(x).chunk(2, -1)
+        return Normal(torch.cat([mu_p, mu_b], -1), F.softplus(torch.cat([raw_p, raw_b], -1)) + 1e-4)
+
+    def residual_basis(self, u: Tensor, v: Tensor) -> Tensor:
+        """phi_j at scaled coordinates u', v' (each (S, B, n_pix)) -> (S, B, n_pix, J)."""
+        env = torch.exp(-0.25 * (u * u + v * v))
+        hu = {m: _hermite_e(m, u) for m in {m for m, _ in self.orders}}
+        hv = {n: _hermite_e(n, v) for n in {n for _, n in self.orders}}
+        return torch.stack([hu[m] * hv[n] for m, n in self.orders], -1) * env[..., None] * self._herm_norm
+
+    def profile(self, metadata: dict, mask: Tensor | None, z: Tensor, like: Tensor) -> Tensor:
+        """The profile at latent z, (S, B, 3 + J) -> (S, B, n_pix), summing to 1 on the valid pixels."""
+        feats, phi = geometry_features(metadata, self.beam_center, self.lambda_min, self.lambda_max)
+        feats, phi = feats.to(like), phi.to(like)
+        a, c, wk, shift = self.shape(feats)
+        fx, fy = self.centroid(metadata, like)
+
+        # the parent's rendering, on the pose coordinates of z
+        dz = z[..., :3] * self.pose_sd
+        ox, oy = _rotate(shift[:, 0] + dz[..., 0], shift[:, 1] + dz[..., 1], phi)
+        cx, cy = fx + ox, fy + oy
+        axis = phi + dz[..., 2]
+        u, v = _rotate(self._px - cx[..., None], self._py - cy[..., None], -axis[..., None])
+        g = torch.exp(-0.5 * (u[..., None] ** 2 / (a[:, None] ** 2 + 1 / 12)
+                              + v[..., None] ** 2 / (c[:, None] ** 2 + 1 / 12)))
+        if mask is not None:
+            g = g * mask.reshape(mask.shape[0], -1).to(g)[..., None]
+        g = g / g.sum(-2, keepdim=True).clamp_min(1e-30)
+        g = (g * wk[:, None]).sum(-1)
+
+        # the redistribution, in the same frame, scaled by the mixture's widths
+        s_u = torch.sqrt((wk * (a ** 2 + 1 / 12)).sum(-1))  # (B,)
+        s_v = torch.sqrt((wk * (c ** 2 + 1 / 12)).sum(-1))
+        b = self.residual_mean_head(feats) + self.residual_sd * z[..., 3:]  # (S, B, J)
+        phi_j = self.residual_basis(u / s_u[:, None], v / s_v[:, None])
+        r = (phi_j * b[..., None, :]).sum(-1)
+        return masked_softmax(torch.log(g + self.floor) + r, mask)
+
+
 class StreakPoseProfile3D(StreakPoseProfileSurrogate):
     """`streak_pose_profile` for rotation data: the in-plane mixture times a rocking curve binned on the frames.
 

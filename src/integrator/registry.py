@@ -40,6 +40,7 @@ from integrator.model.distributions.streak_pose_profile import (
     StreakPoseProfile3DStable,
     StreakPoseProfile3DStrong,
     StreakPoseProfileSurrogate,
+    StreakPoseResidualProfile,
 )
 from integrator.model.distributions.quasiconformal_profile import (
     QuasiconformalProfileSurrogate,
@@ -230,6 +231,7 @@ REGISTRY = {
         "streak_kmix_comet_profile": StreakKMixCometProfileSurrogate,
         "streak_kmix_pose_profile": StreakKMixPoseProfileSurrogate,
         "streak_pose_profile": StreakPoseProfileSurrogate,
+        "streak_pose_residual_profile": StreakPoseResidualProfile,
         "streak_pose_profile_3d": StreakPoseProfile3D,
         "streak_pose_profile_3d_stable": StreakPoseProfile3DStable,
         "streak_pose_profile_3d_strong": StreakPoseProfile3DStrong,

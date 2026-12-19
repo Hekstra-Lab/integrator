@@ -388,3 +388,95 @@ def test_3d_arm_configs_build_and_train(stem):
     out["forward_out"]["rates"].sum().backward()
     dead = [n for n, p in qp.named_parameters() if p.grad is None or float(p.grad.abs().sum()) == 0]
     assert not dead, dead
+
+
+# ---- streak_pose_residual_profile: the same mixture plus a Hermite redistribution in the axis frame ----
+
+
+def _res(**kw):
+    return REGISTRY["surrogates"]["streak_pose_residual_profile"](input_dim=32, **COMMON, **kw)
+
+
+def test_residual_is_registered_and_counts_its_functions():
+    assert "streak_pose_residual_profile" in REGISTRY["surrogates"]
+    assert _res(residual_order=3).J == 10 and _res(residual_order=0).J == 1
+
+
+def test_hermite_polynomials():
+    from integrator.model.distributions.streak_pose_profile import _hermite_e
+
+    x = torch.linspace(-3, 3, 13)
+    torch.testing.assert_close(_hermite_e(2, x), x**2 - 1)
+    torch.testing.assert_close(_hermite_e(3, x), x**3 - 3 * x)
+
+
+def test_residual_with_zero_coefficients_is_the_parent_profile(batch):
+    torch.manual_seed(3)
+    parent, res = _new(), _res()
+    with torch.no_grad():
+        for p in parent.shape_head.parameters():
+            p.normal_(0, 0.3)
+        res.load_state_dict(parent.state_dict(), strict=False)
+        res.residual_mean_head[-1].weight.zero_()
+    _, _, mask, md = batch
+    x = torch.randn(B, 32)
+    zp = torch.randn(4, B, 3)
+    z = torch.cat([zp, torch.zeros(4, B, res.J)], -1)
+    with torch.no_grad():
+        torch.testing.assert_close(res.profile(md, mask[..., 0], z, x), parent.profile(md, mask[..., 0], zp, x),
+                                   rtol=1e-5, atol=1e-7)
+
+
+def test_residual_initial_kl_is_zero_and_profile_is_normalised(batch):
+    res = _res()
+    _, _, mask, md = batch
+    x = torch.zeros(B, 32)
+    with torch.no_grad():
+        out = res(x, mc_samples=5, metadata=md, mask=mask[..., 0])
+        q = res.posterior(x)
+    assert q.loc.shape == (B, 3 + res.J)
+    torch.testing.assert_close(out.kl, torch.zeros(B), atol=1e-3, rtol=0)
+    torch.testing.assert_close(out.zp.sum(-1), torch.ones(5, B))
+    assert float(out.zp[:, 0, :60].abs().max()) == 0.0
+
+
+def test_first_order_coefficient_moves_mass_along_the_axis(batch):
+    """b on He_1(u') shifts the centroid along the streak axis (the radial direction), not across it."""
+    res = _res(residual_order=1)
+    _, _, _, md = batch
+    x = torch.zeros(B, 32)
+    j = res.orders.index((1, 0))
+    with torch.no_grad():
+        p0 = res.profile(md, None, torch.zeros(1, B, 3 + res.J), x)[0]
+        z = torch.zeros(1, B, 3 + res.J)
+        z[..., 3 + j] = 2.0 / res.residual_sd
+        p1 = res.profile(md, None, z, x)[0]
+    _, _, phi = detector_polar(md, BEAM)
+    shift_x = ((p1 - p0) * res._px).sum(-1)
+    shift_y = ((p1 - p0) * res._py).sum(-1)
+    along = shift_x * torch.cos(phi) + shift_y * torch.sin(phi)
+    across = -shift_x * torch.sin(phi) + shift_y * torch.cos(phi)
+    assert float(along.min()) > 0.05
+    assert float(across.abs().max()) < 0.02 * float(along.abs().max()) + 1e-4
+
+
+def test_residual_config_differs_only_in_the_surrogate_and_trains_through_the_factory(batch):
+    yaml = pytest.importorskip("yaml")
+    poly = ROOT / "configs" / "poly"
+    new = yaml.safe_load((poly / "dhfr_1117_geomfix_svae_bg_streak_pose_residual.yaml").read_text())
+    base = yaml.safe_load((poly / "dhfr_1117_geomfix_2x2_svae_bg_streak_pose.yaml").read_text())
+    assert new["surrogates"]["qp"]["name"] == "streak_pose_residual_profile"
+    new["surrogates"]["qp"]["name"] = "streak_pose_profile"
+    assert new == base
+    new["surrogates"]["qp"]["name"] = "streak_pose_residual_profile"
+    model = construct_integrator(new).train()
+    qp = model.surrogates["qp"]
+    assert type(qp).__name__ == "StreakPoseResidualProfile"
+    counts, shoebox, mask, md = batch
+    md = {**md, "group_label": torch.zeros(B, dtype=torch.long)}
+    out = model(counts, shoebox, mask, md)
+    out["forward_out"]["rates"].sum().backward()
+    dead = [n for n, p in qp.named_parameters() if p.grad is None or float(p.grad.abs().sum()) == 0]
+    assert not dead, dead
+    g = sum(float(p.grad.abs().sum()) for p in model.encoders["profile"].parameters() if p.grad is not None)
+    assert g > 0
