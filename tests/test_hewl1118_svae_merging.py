@@ -604,3 +604,37 @@ def test_ema_configs_differ_only_in_the_trainer_ema_and_checkpoint_the_average(b
     names = [n for n, p in model.named_parameters() if n.startswith("scale_fn.")]
     assert names and all(torch.isfinite(sd[n]).all() for n in names)
     assert any(not torch.equal(sd[n], live[n]) for n in names)
+
+
+def test_base_lorentz_d2_ema_config_fixes_d2_without_careless_inputs():
+    """`_lorentz_d2_ema`: the base (no positional encoding, no per-image offset) on svae_merging_lorentz_d2 with EMA."""
+    import yaml
+
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_lorentz_d2_ema.yaml").read_text())
+    base = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose.yaml").read_text())
+    assert (cfg["trainer"].pop("ema_decay"), cfg["trainer"].pop("ema_start_epoch")) == (0.9999, 40)
+    assert {**cfg, "integrator": {**cfg["integrator"], "name": "svae_merging"}} == base
+    model = construct_integrator(cfg).train()
+    sf = model.scale_fn
+    assert type(model).__name__ == "SVAEMergingLorentzD2Integrator"
+    assert type(sf).__name__ == "LaueMLPScaleLorentzD2"
+    # inputs are (lambda, x, y) only: no d, no encoded columns, no per-image term
+    assert sf.net[0].in_features == 3 and sf.pe_frequencies == 0 and sf.n_images == 0
+    assert not any("image_log_scale" in n for n, _ in sf.named_parameters())
+    b = 64
+    g = torch.Generator().manual_seed(3)
+    lam = 0.98 + 0.26 * torch.rand(b, generator=g)
+    x, y = BEAM[0] + 500 * torch.rand(b, generator=g), BEAM[1] + 500 * torch.rand(b, generator=g)
+    with torch.no_grad():
+        s1 = sf(lam, x, y, torch.full((b,), 2.0))
+        s2 = sf(lam, x, y, torch.full((b,), 5.0))
+    torch.testing.assert_close(s2 / s1, torch.full((b,), 6.25), rtol=1e-5, atol=0)
+    torch.manual_seed(0)
+    counts, shoebox, mask, md = _batch()
+    out = model._step((counts, shoebox, mask, md), "train")
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    dead = [n for n, p in model.named_parameters()
+            if p.requires_grad and n.startswith(("encoders.", "scale_fn."))
+            and (p.grad is None or float(p.grad.abs().sum()) == 0)]
+    assert not dead, dead
