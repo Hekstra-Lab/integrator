@@ -638,3 +638,23 @@ def test_base_lorentz_d2_ema_config_fixes_d2_without_careless_inputs():
             if p.requires_grad and n.startswith(("encoders.", "scale_fn."))
             and (p.grad is None or float(p.grad.abs().sum()) == 0)]
     assert not dead, dead
+
+
+def test_fast_config_changes_only_the_schedule_and_samples():
+    """`_lorentz_d2_ema_fast`: `_lorentz_d2_ema` with mc 4, 15 epochs, warmup 2, EMA 0.9998 from epoch 7."""
+    import yaml
+
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_lorentz_d2_ema_fast.yaml").read_text())
+    ref = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_lorentz_d2_ema.yaml").read_text())
+    assert cfg["integrator"]["args"].pop("mc_samples") == 4 and ref["integrator"]["args"].pop("mc_samples") == 50
+    assert cfg["optimizer"].pop("warmup_epochs") == 2 and ref["optimizer"].pop("warmup_epochs") == 5
+    for k, v, w in (("max_epochs", 15, 60), ("ema_decay", 0.9998, 0.9999), ("ema_start_epoch", 7, 40)):
+        assert cfg["trainer"].pop(k) == v and ref["trainer"].pop(k) == w
+    assert cfg == ref
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_lorentz_d2_ema_fast.yaml").read_text())
+    model = construct_integrator(cfg).train()
+    assert type(model.scale_fn).__name__ == "LaueMLPScaleLorentzD2" and model.mc_samples == 4
+    torch.manual_seed(0)
+    counts, shoebox, mask, md = _batch()
+    out = model._step((counts, shoebox, mask, md), "train")
+    assert torch.isfinite(out["loss"])
