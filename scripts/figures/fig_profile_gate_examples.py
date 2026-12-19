@@ -425,7 +425,8 @@ def draw_overlay(blob, arms, out_dir: Path, prefix: str, label_override: dict | 
     """Counts with each profile as contours (50% and 15% of its maximum) and the centroids.
 
     Markers: x the centroid of the background-subtracted counts within 6 px of the box centre
-    (`_excess`), + the centroid of each profile. One panel per reflection; the arms and laue share
+    (`_excess`), + the centroid of each profile, o the predicted position (`xyzcal.px`, the dump's x and y;
+    the box starts at floor(xyzcal) - w // 2, so the prediction always lies in the centre pixel). One panel per reflection; the arms and laue share
     a panel so that their placement against the same counts is read directly.
     """
     import arms as arm_styles
@@ -462,7 +463,12 @@ def draw_overlay(blob, arms, out_dir: Path, prefix: str, label_override: dict | 
         ax.imshow(c[win], cmap=figstyle().cmap(), interpolation="nearest")
         cd = _centroid(_excess(c, m))
         ax.plot(cd[0] - lo_x, cd[1] - lo_y, marker="x", color="black", ms=5, mew=1.0, ls="none")
-        offs = []
+        offs = [(np.nan, np.nan)]
+        if xs is not None and ys is not None:
+            pred = (float(xs[i]) - np.floor(float(xs[i])) + w // 2 - 0.5,
+                    float(ys[i]) - np.floor(float(ys[i])) + h // 2 - 0.5)
+            ax.plot(pred[0] - lo_x, pred[1] - lo_y, marker="o", mfc="none", color="black", ms=5, mew=0.8, ls="none")
+            offs = [(cd[0] - pred[0], cd[1] - pred[1])]
         for (_name, profs), colr in zip(series, colors, strict=True):
             p = profs[i]
             if p is None:
@@ -484,14 +490,15 @@ def draw_overlay(blob, arms, out_dir: Path, prefix: str, label_override: dict | 
     for k in range(n, nrows * ncols):
         axes[k // ncols][k % ncols].axis("off")
     from matplotlib.lines import Line2D
-    handles = [Line2D([], [], color="black", marker="x", ls="none", label="counts centroid")] + \
+    handles = [Line2D([], [], color="black", marker="o", mfc="none", ls="none", label="predicted"),
+               Line2D([], [], color="black", marker="x", ls="none", label="counts centroid")] + \
         [Line2D([], [], color=colr, marker="+", label=name) for (name, _), colr in zip(series, colors, strict=True)]
     fig.legend(handles=handles, loc="outside lower center", ncols=len(handles), fontsize="x-small", frameon=False)
     path = out_dir / f"{prefix}_overlay"
     figstyle().save(fig, path)
     plt.close(fig)
-    logger.info("  overlay: profile centroid - counts centroid (dx, dy) px, columns %s",
-                ", ".join(name for name, _ in series))
+    logger.info("  overlay: (dx, dy) px of counts centroid - predicted, then of each profile centroid - counts "
+                "centroid, columns %s", ", ".join(name for name, _ in series))
     for d, offs in rows_log:
         logger.info("    %5.2f A  %s", d, "  ".join(f"({dx:+.2f}, {dy:+.2f})" for dx, dy in offs))
     return path
