@@ -79,6 +79,12 @@ def parse_args():
     p.add_argument("--regions", action="store_true",
                    help="also draw the mean profile per detector region (dump_profile_maps' 3x3 grid): one row "
                         "per region, one column per arm (and laue, from --laue-profiles, on the same region edges)")
+    p.add_argument("--overlay", action="store_true",
+                   help="also draw the counts of each reflection with the laue (--laue-profiles) and arm profiles "
+                        "as contours at 50%% and 15%% of their maximum, and the centroids of the background-"
+                        "subtracted counts and of each profile; logs the centroid offsets")
+    p.add_argument("--overlay-crop", type=int, default=15,
+                   help="side of the central window drawn by --overlay, px")
     p.add_argument("--rows", type=int, default=6,
                    help="reflections drawn, spanning the resolution range "
                         "(only for a dump of NAMED reflections)")
@@ -394,6 +400,103 @@ def draw_combined(blob, arms, out_dir: Path, prefix: str, profiles_only: bool = 
     return path
 
 
+def _centroid(img: np.ndarray) -> tuple[float, float]:
+    """First moment (x, y) of a non-negative image, in pixel-centre coordinates."""
+    gy, gx = np.mgrid[0:img.shape[0], 0:img.shape[1]]
+    w = float(img.sum())
+    return (float((img * gx).sum() / w), float((img * gy).sum() / w)) if w > 0 else (np.nan, np.nan)
+
+
+def _excess(counts: np.ndarray, mask: np.ndarray | None, radius: float = 6.0) -> np.ndarray:
+    """Counts above the median of the 3-px border (masked pixels excluded), clipped at zero,
+    inside `radius` of the box centre: the image whose centroid is the observed spot centre."""
+    h, w = counts.shape
+    m = np.ones_like(counts, bool) if mask is None else mask > 0
+    border = np.zeros_like(m)
+    border[:3], border[-3:], border[:, :3], border[:, -3:] = True, True, True, True
+    bg = float(np.median(counts[border & m])) if (border & m).any() else float(np.median(counts))
+    gy, gx = np.mgrid[0:h, 0:w]
+    disc = np.hypot(gx - (w - 1) / 2, gy - (h - 1) / 2) <= radius
+    return np.clip(counts - bg, 0, None) * m * disc
+
+
+def draw_overlay(blob, arms, out_dir: Path, prefix: str, label_override: dict | None = None,
+                 laue: dict | None = None, laue_label: str = "laue.integrate", crop: int = 15) -> Path | None:
+    """Counts with each profile as contours (50% and 15% of its maximum) and the centroids.
+
+    Markers: x the centroid of the background-subtracted counts within 6 px of the box centre
+    (`_excess`), + the centroid of each profile. One panel per reflection; the arms and laue share
+    a panel so that their placement against the same counts is read directly.
+    """
+    import arms as arm_styles
+
+    ds = blob.get(f"{arms[0]}_ex_d")
+    if ds is None:
+        return None
+    shape = blob.get(f"{arms[0]}_shape", np.array([0, 0]))
+    counts = blob[f"{arms[0]}_ex_counts"]
+    masks = blob.get(f"{arms[0]}_ex_mask")
+    lrows = laue_rows(laue, blob, arms[0]) if laue is not None else None
+    labels = column_labels(arms)
+    labels.update(label_override or {})
+    series = ([(laue_label, lrows)] if lrows is not None else []) + [(labels[a], list(blob[f"{a}_ex_profile"]))
+                                                                    for a in arms]
+    keys = (["laue_integrate"] if lrows is not None else []) + ["svae_bg_rb", "t0_rb", "p2_rb", "b1_rb"][:len(arms)]
+    col = arm_styles.colours(keys)
+    colors = [col[k] for k in keys]
+
+    n = len(ds)
+    ncols = min(4, n)
+    nrows = int(np.ceil(n / ncols))
+    fig, axes = plt.subplots(nrows, ncols, squeeze=False, layout="constrained",
+                             figsize=figstyle().figsize("full", aspect=nrows / ncols))
+    xs, ys = blob.get(f"{arms[0]}_ex_x"), blob.get(f"{arms[0]}_ex_y")
+    rows_log = []
+    for i in range(n):
+        ax = axes[i // ncols][i % ncols]
+        c = square(counts[i], shape).astype(float)
+        m = square(masks[i], shape) if masks is not None else None
+        h, w = c.shape
+        lo_y, lo_x = (h - crop) // 2, (w - crop) // 2
+        win = (slice(lo_y, lo_y + crop), slice(lo_x, lo_x + crop))
+        ax.imshow(c[win], cmap=figstyle().cmap(), interpolation="nearest")
+        cd = _centroid(_excess(c, m))
+        ax.plot(cd[0] - lo_x, cd[1] - lo_y, marker="x", color="black", ms=5, mew=1.0, ls="none")
+        offs = []
+        for (_name, profs), colr in zip(series, colors, strict=True):
+            p = profs[i]
+            if p is None:
+                offs.append((np.nan, np.nan))
+                continue
+            p = square(np.asarray(p, float), shape)
+            pm = float(p.max())
+            ax.contour(p[win], levels=[0.15 * pm, 0.5 * pm], colors=[colr], linewidths=[0.5, 1.0])
+            cp = _centroid(p)
+            ax.plot(cp[0] - lo_x, cp[1] - lo_y, marker="+", color=colr, ms=6, mew=1.0, ls="none")
+            offs.append((cp[0] - cd[0], cp[1] - cd[1]))
+        ax.set_xticks([])
+        ax.set_yticks([])
+        title = f"{float(ds[i]):.2f} \\AA"
+        if xs is not None and ys is not None:
+            title += f" ({float(xs[i]):.0f}, {float(ys[i]):.0f})"
+        ax.set_title(title, fontsize="xx-small")
+        rows_log.append((float(ds[i]), offs))
+    for k in range(n, nrows * ncols):
+        axes[k // ncols][k % ncols].axis("off")
+    from matplotlib.lines import Line2D
+    handles = [Line2D([], [], color="black", marker="x", ls="none", label="counts centroid")] + \
+        [Line2D([], [], color=colr, marker="+", label=name) for (name, _), colr in zip(series, colors, strict=True)]
+    fig.legend(handles=handles, loc="outside lower center", ncols=len(handles), fontsize="x-small", frameon=False)
+    path = out_dir / f"{prefix}_overlay"
+    figstyle().save(fig, path)
+    plt.close(fig)
+    logger.info("  overlay: profile centroid - counts centroid (dx, dy) px, columns %s",
+                ", ".join(name for name, _ in series))
+    for d, offs in rows_log:
+        logger.info("    %5.2f A  %s", d, "  ".join(f"({dx:+.2f}, {dy:+.2f})" for dx, dy in offs))
+    return path
+
+
 def draw_regions(raw, arms, out_dir: Path, prefix: str, label_override: dict | None = None,
                  laue: dict | None = None, laue_label: str = "laue.integrate") -> Path | None:
     """Mean profile per detector region: rows the 3x3 cells of dump_profile_maps, columns the arms.
@@ -484,6 +587,11 @@ def main() -> None:
     overrides = dict(x.split("=", 1) for x in args.labels)
     combined = draw_combined(blob, arms, args.out_dir, args.prefix, profiles_only=args.profiles_only,
                              label_override=overrides, laue=laue, laue_label=args.laue_label)
+    if args.overlay:
+        ov = draw_overlay(blob, arms, args.out_dir, args.prefix, label_override=overrides, laue=laue,
+                          laue_label=args.laue_label, crop=args.overlay_crop)
+        if ov is not None:
+            logger.info("  overlay: %s", ov)
     if args.regions:
         reg = draw_regions(raw, arms, args.out_dir, args.prefix, label_override=overrides, laue=laue,
                            laue_label=args.laue_label)
