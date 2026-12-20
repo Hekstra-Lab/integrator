@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-394 scripts.
+395 scripts.
 
 ## Start here
 
@@ -42,6 +42,7 @@ per job, and it lives in the repo".
 
 | script | what it does |
 |---|---|
+| `poly/add_harmonic_orders.py` | Add each Laue observation's overlapping harmonic orders to a metadata file, for the harmonic merge and the drop option. |
 | `poly/anomalous_eda.py` | Bijvoet differences of merged MTZs against an anomalous Fcalc from a reference model, by resolution shell. |
 | `poly/average_checkpoints.py` | Average a run's checkpoints over several epochs into one checkpoint that predict and rb_export.sbatch read. |
 | `poly/bench_train_step.py` | Seconds per training step of a config, split into data loading and GPU compute, at several mc_samples. |
