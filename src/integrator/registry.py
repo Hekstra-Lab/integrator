@@ -34,6 +34,12 @@ from integrator.model.distributions import (
     build_gamma,
 )
 from integrator.model.distributions.learned_geom_prior import GMMGeomPriorSurrogate, LearnedBasisGeomPriorSurrogate
+from integrator.model.distributions.streak_pose_context import (
+    StreakPoseAttentionProfile,
+    StreakPoseGPProfile,
+    StreakPoseGraphProfile,
+    StreakPoseSetPoolProfile,
+)
 from integrator.model.distributions.streak_pose_profile import (
     StreakPoseProfile3D,
     StreakPoseProfile3DParametric,
@@ -234,6 +240,10 @@ REGISTRY = {
         "streak_pose_profile": StreakPoseProfileSurrogate,
         "streak_pose_residual_profile": StreakPoseResidualProfile,
         "streak_pose_image_profile": StreakPoseImageProfile,
+        "streak_pose_setpool_profile": StreakPoseSetPoolProfile,
+        "streak_pose_attention_profile": StreakPoseAttentionProfile,
+        "streak_pose_graph_profile": StreakPoseGraphProfile,
+        "streak_pose_gp_profile": StreakPoseGPProfile,
         "streak_pose_profile_3d": StreakPoseProfile3D,
         "streak_pose_profile_3d_stable": StreakPoseProfile3DStable,
         "streak_pose_profile_3d_strong": StreakPoseProfile3DStrong,
