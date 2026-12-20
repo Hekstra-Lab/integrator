@@ -389,6 +389,90 @@ class StreakPoseResidualProfile(StreakPoseProfileSurrogate):
         return masked_softmax(torch.log(g + self.floor) + r, mask)
 
 
+class StreakPoseImageProfile(StreakPoseProfileSurrogate):
+    """`streak_pose_profile` whose shape and shift are a function of geometry and of the image.
+
+        (a_k, c_k, w_k, shift) = g(f([m, e_i])),   e_i in R^E a learned vector for image i = `image_num`
+
+    Every other part of the parent is unchanged. The per-image vector lets the mixture widths, weights
+    and the centre shift differ from image to image and, through f, across the detector within an
+    image; it is fitted by all reflections on the image, which the bright ones dominate, so a faint
+    reflection inherits the shape its image's bright reflections show. laue.integrate pools the same
+    information by averaging the profiles of the k nearest strong spots on the image.
+
+    e_i starts at 0 and the columns of f's first layer that read it at PyTorch's default
+    initialisation, so the profile at initialisation is a function of geometry alone, the gradient
+    reaches e through those columns, and the columns through e from the first step. Rows of the
+    embedding for image numbers absent from the data receive no gradient and stay at 0.
+
+    Args (beyond the parent's):
+        n_images: Rows of the embedding; every `image_num` must be below it.
+        image_embed_dim: E.
+    """
+
+    def __init__(
+        self,
+        input_dim: int = 32,
+        beam_center=None,
+        output_dim: int = 625,
+        profile_shape=None,
+        lambda_min: float | None = None,
+        lambda_max: float | None = None,
+        n_components: int = 3,
+        init_grid_scale: float = 1.0,
+        max_shift: float = 2.0,
+        base_floor: float = 1e-3,
+        geom_hidden: int = 32,
+        pose_sd_u: float = 1.0,
+        pose_sd_v: float = 1.0,
+        pose_sd_psi_deg: float = 3.0,
+        n_images: int = 256,
+        image_embed_dim: int = 8,
+    ) -> None:
+        super().__init__(
+            input_dim=input_dim, beam_center=beam_center, output_dim=output_dim, profile_shape=profile_shape,
+            lambda_min=lambda_min, lambda_max=lambda_max, n_components=n_components,
+            init_grid_scale=init_grid_scale, max_shift=max_shift, base_floor=base_floor, geom_hidden=geom_hidden,
+            pose_sd_u=pose_sd_u, pose_sd_v=pose_sd_v, pose_sd_psi_deg=pose_sd_psi_deg,
+        )
+        if n_images < 1 or image_embed_dim < 1:
+            raise ValueError("n_images and image_embed_dim must be positive")
+        self.n_images = int(n_images)
+        self.image_embed = nn.Embedding(self.n_images, int(image_embed_dim))
+        nn.init.zeros_(self.image_embed.weight)
+
+        # f's first layer widened by E input columns; the geometry columns keep the parent's values
+        first = self.shape_head[0]
+        wide = nn.Linear(N_GEOM_FEATURES + int(image_embed_dim), first.out_features)
+        with torch.no_grad():
+            wide.weight[:, :N_GEOM_FEATURES].copy_(first.weight)
+            wide.bias.copy_(first.bias)
+        self.shape_head[0] = wide
+        self._embed: Tensor | None = None
+
+    def image_vectors(self, metadata: dict, like: Tensor) -> Tensor:
+        """e_i for each reflection, (B, E)."""
+        idx = metadata["image_num"].reshape(-1).long().to(self.image_embed.weight.device)
+        if idx.numel() and (int(idx.min()) < 0 or int(idx.max()) >= self.n_images):
+            raise ValueError(f"image_num outside [0, {self.n_images}); raise n_images")
+        return self.image_embed(idx).to(like)
+
+    def shape(self, feats: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        if self._embed is None:
+            raise RuntimeError("streak_pose_image_profile.shape is called through profile")
+        return super().shape(torch.cat([feats, self._embed], -1))
+
+    def profile(self, metadata: dict, mask: Tensor | None, z: Tensor, like: Tensor) -> Tensor:
+        """The parent's profile, with e_i appended to the geometry features."""
+        if "image_num" not in metadata:
+            raise ValueError("streak_pose_image_profile needs image_num in the metadata")
+        self._embed = self.image_vectors(metadata, like)
+        try:
+            return super().profile(metadata, mask, z, like)
+        finally:
+            self._embed = None
+
+
 class StreakPoseProfile3D(StreakPoseProfileSurrogate):
     """`streak_pose_profile` for rotation data: the in-plane mixture times a rocking curve binned on the frames.
 

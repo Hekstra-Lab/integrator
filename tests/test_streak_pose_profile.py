@@ -480,3 +480,87 @@ def test_residual_config_differs_only_in_the_surrogate_and_trains_through_the_fa
     assert not dead, dead
     g = sum(float(p.grad.abs().sum()) for p in model.encoders["profile"].parameters() if p.grad is not None)
     assert g > 0
+
+
+# ---- streak_pose_image_profile: the same mixture, its shape and shift also a function of a per-image vector ----
+
+
+def _img(**kw):
+    return REGISTRY["surrogates"]["streak_pose_image_profile"](input_dim=32, **COMMON, **kw)
+
+
+def _with_images(md, images=(0, 0, 1, 1, 2, 5)):
+    return {**md, "image_num": torch.tensor(images, dtype=torch.float32)}
+
+
+def test_image_profile_at_initialisation_is_the_parent_profile(batch):
+    """e_i = 0 and the geometry columns copied, so the profile is the parent's until training moves e."""
+    torch.manual_seed(5)
+    img = _img()
+    parent = _new()
+    with torch.no_grad():
+        for p in img.shape_head.parameters():
+            p.normal_(0, 0.3)
+        sd = {k: v for k, v in img.state_dict().items() if k in parent.state_dict()}
+        sd["shape_head.0.weight"] = sd["shape_head.0.weight"][:, : parent.shape_head[0].in_features]
+        parent.load_state_dict(sd)
+        img.image_embed.weight.zero_()
+    _, _, mask, md = batch
+    x = torch.randn(B, 32)
+    z = torch.randn(4, B, 3)
+    with torch.no_grad():
+        torch.testing.assert_close(img.profile(_with_images(md), mask[..., 0], z, x),
+                                   parent.profile(md, mask[..., 0], z, x), rtol=1e-5, atol=1e-7)
+
+
+def test_image_vector_changes_the_profile_of_its_own_image_only(batch):
+    img = _img()
+    _, _, mask, md = batch
+    md = _with_images(md)
+    x = torch.zeros(B, 32)
+    z = torch.zeros(1, B, 3)
+    with torch.no_grad():
+        p0 = img.profile(md, mask[..., 0], z, x)[0]
+        img.image_embed.weight[1].fill_(3.0)
+        p1 = img.profile(md, mask[..., 0], z, x)[0]
+    moved = (p1 - p0).abs().sum(-1)
+    assert float(moved[2:4].min()) > 1e-5  # through last-layer weights of sd 1e-3
+    assert float(torch.cat([moved[:2], moved[4:]]).max()) == 0.0
+    torch.testing.assert_close(p1.sum(-1), torch.ones(B))
+
+
+def test_image_profile_rejects_missing_or_out_of_range_image_numbers(batch):
+    img = _img(n_images=4)
+    _, _, mask, md = batch
+    z = torch.zeros(1, B, 3)
+    with pytest.raises(ValueError, match="image_num"):
+        img.profile(md, mask[..., 0], z, torch.zeros(B, 32))
+    with pytest.raises(ValueError, match="n_images"):
+        img.profile(_with_images(md), mask[..., 0], z, torch.zeros(B, 32))
+
+
+def test_image_config_differs_only_in_the_surrogate_and_trains_through_the_factory(batch):
+    yaml = pytest.importorskip("yaml")
+    poly = ROOT / "configs" / "poly"
+    new = yaml.safe_load((poly / "dhfr_1117_geomfix_svae_bg_streak_pose_image.yaml").read_text())
+    base = yaml.safe_load((poly / "dhfr_1117_geomfix_2x2_svae_bg_streak_pose.yaml").read_text())
+    assert new["surrogates"]["qp"]["name"] == "streak_pose_image_profile"
+    new["surrogates"]["qp"]["name"] = "streak_pose_profile"
+    assert new == base
+    new["surrogates"]["qp"]["name"] = "streak_pose_image_profile"
+    model = construct_integrator(new).train()
+    qp = model.surrogates["qp"]
+    assert type(qp).__name__ == "StreakPoseImageProfile"
+    counts, shoebox, mask, md = batch
+    md = _with_images({**md, "group_label": torch.zeros(B, dtype=torch.long)})
+    model(counts, shoebox, mask, md)["forward_out"]["rates"].sum().backward()
+    used = torch.tensor([0, 1, 2, 5])
+    assert float(qp.image_embed.weight.grad[used].abs().sum(-1).min()) > 0  # e = 0 still receives gradient
+    # once e has moved, the embedding columns of f's first layer receive gradient too
+    with torch.no_grad():
+        qp.image_embed.weight.normal_(0, 0.1)
+    model.zero_grad()
+    model(counts, shoebox, mask, md)["forward_out"]["rates"].sum().backward()
+    dead = [n for n, p in qp.named_parameters() if p.grad is None or float(p.grad.abs().sum()) == 0]
+    assert not dead, dead
+    assert float(qp.shape_head[0].weight.grad[:, -qp.image_embed.embedding_dim:].abs().sum()) > 0
