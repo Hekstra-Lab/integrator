@@ -15,8 +15,8 @@ Written per row, in the input's row order (so it stays aligned through the loade
     harmonic_group_id        connected component of nonanom_id under "shares a spot with": every order of every
                              spot of a group lands in one batch when the loader sets group_by_key to it
 
-The other orders share the observation's Friedel sense (they are positive multiples of the same vector) and its
-centricity (a multiple of a centric index is centric), so asu_id uses the anomalous canonicalization.
+The other orders share the observation's Friedel sense and symmetry operator (they are positive multiples of the
+same vector) and its centricity (a multiple of a centric index is centric).
 
     python scripts/poly/add_harmonic_orders.py <data_dir> "P 43 21 2" --ref metadata_merge.pt \
         --out metadata_merge_harmonic.pt [--lambda-min 0.96 --lambda-max 1.26 --dmin 1.81]
@@ -30,10 +30,10 @@ from pathlib import Path
 
 import gemmi
 import numpy as np
+import reciprocalspaceship as rs
 import torch
 
 from integrator.io import load_data, read_dataset_spec, save_data
-from integrator.utils.asu import canonical_hkl
 
 
 def other_orders(hkl: np.ndarray, lam: np.ndarray, d: np.ndarray, lmin: float, lmax: float, dmin: float):
@@ -102,13 +102,20 @@ def main():
     sg = gemmi.SpaceGroup(a.space_group)
     print(f"band [{lmin:.4f}, {lmax:.4f}] A, dmin {dmin:.4f} A, {len(hkl)} rows", flush=True)
 
-    # id lookups from the rows themselves, checked to be a bijection with the canonical index
+    # asu_id is the pooled ASU index plus the parity of the symmetry operator that maps an index into the ASU, which
+    # keeps (+) and (-) apart for centric reflections too; nonanom_id is the pooled index. Both lookups are read off
+    # the rows and checked to be one-to-one.
+    def keys(hk, anomalous):
+        a, isym = rs.utils.hkl_to_asu(np.asarray(hk, dtype=np.int32), sg)
+        a = a.astype(np.int64) + 512
+        k = (a[:, 0] * 1024 + a[:, 1]) * 1024 + a[:, 2]
+        return (k * 2 + isym % 2) if anomalous else k
+
     def lookup(ids, anomalous):
-        canon = canonical_hkl(hkl, sg, anomalous=anomalous).astype(np.int64)
-        key = (canon[:, 0] * 1_000_000 + canon[:, 1] * 1_000 + canon[:, 2])
-        pairs = np.unique(np.stack([key, ids], 1), axis=0)
+        pairs = np.unique(np.stack([keys(hkl, anomalous), ids], 1), axis=0)
         if len(np.unique(pairs[:, 0])) != len(pairs) or len(np.unique(pairs[:, 1])) != len(pairs):
-            raise ValueError(f"{'asu_id' if anomalous else 'nonanom_id'} is not a canonicalization of H, K, L")
+            raise ValueError(f"{'asu_id' if anomalous else 'nonanom_id'} is not a function of the ASU index "
+                             f"{'and symmetry parity ' if anomalous else ''}one-to-one")
         return dict(zip(pairs[:, 0].tolist(), pairs[:, 1].tolist()))
 
     asu_of, nonanom_of = lookup(asu, True), lookup(nonanom, False)
@@ -119,19 +126,14 @@ def main():
     ohkl = h0 * ms[:, None]
 
     def ids_for(hk, table, anomalous, start):
-        canon = canonical_hkl(hk, sg, anomalous=anomalous).astype(np.int64)
-        key = (canon[:, 0] * 1_000_000 + canon[:, 1] * 1_000 + canon[:, 2]).tolist()
-        out, new = np.empty(len(key), np.int64), {}
-        for i, k in enumerate(key):
-            if k in table:
-                out[i] = table[k]
-            else:
-                out[i] = new.setdefault(k, start + len(new))
+        out, new = np.empty(len(hk), np.int64), {}
+        for i, k in enumerate(keys(hk, anomalous).tolist()):
+            out[i] = table[k] if k in table else new.setdefault(k, start + len(new))
         return out, len(new)
 
     n_hkl_in = int(asu.max()) + 1
     o_asu, n_new = ids_for(ohkl, asu_of, True, n_hkl_in)
-    o_nonanom, n_new_na = ids_for(ohkl, nonanom_of, False, int(nonanom.max()) + 1)
+    o_nonanom, _ = ids_for(ohkl, nonanom_of, False, int(nonanom.max()) + 1)
     print(f"orders {len(rows)}: {n_new} reflections never observed as a row (new asu ids "
           f"{n_hkl_in}..{n_hkl_in + n_new - 1})", flush=True)
 
