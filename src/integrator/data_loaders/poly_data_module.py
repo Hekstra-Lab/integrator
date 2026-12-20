@@ -1,6 +1,7 @@
 import logging
 import os
 
+import numpy as np
 import pytorch_lightning as pl
 import torch
 import yaml
@@ -66,6 +67,70 @@ POLY_DS_COLS = [
 ]
 
 
+class DeviceResidentBatches:
+    """Training batches gathered from tensors held on one device.
+
+    The default path builds each batch in a worker by calling
+    `IntegratorDataset.__getitem__` once per reflection and collating, then
+    copies it to the GPU: 36.6 ms a batch of 2048 on hewl_1118, against about
+    32 ms of compute a step at mc_samples 4. Here the dataset is copied to the
+    device once and a batch is one indexed gather per array (0.5 ms).
+
+    The batch indices come from the same batch sampler, so the batches are the
+    reflections the default path would have drawn, in the same order, with the
+    same values and dtypes: counts are stored in the narrowest integer type
+    that holds them exactly when they are integers, masks as bool when they
+    are 0/1, and each is cast back to its original dtype after the gather.
+    Metadata columns that are numpy arrays become tensors as `default_collate`
+    makes them.
+    """
+
+    def __init__(self, dataset, batch_sampler, device):
+        self.batch_sampler = batch_sampler
+        self.device = torch.device(device)
+        self._counts, self._counts_dtype = self._narrow(dataset.counts)
+        self._masks, self._masks_dtype = self._narrow(dataset.masks)
+        self._std = dataset.standardized_counts.to(self.device)
+        self._meta = {}
+        for k in dataset.column_names:
+            if k not in dataset.reference:
+                continue
+            v = dataset.reference[k]
+            if isinstance(v, np.ndarray):
+                v = torch.from_numpy(np.ascontiguousarray(v))
+            if not torch.is_tensor(v):
+                raise TypeError(
+                    f"device_resident needs tensor or numpy metadata; column "
+                    f"{k!r} is {type(v).__name__}"
+                )
+            self._meta[k] = v.to(self.device)
+
+    def _narrow(self, x):
+        dtype = x.dtype
+        if x.is_floating_point() and x.numel() and bool((x == x.round()).all()):
+            lo, hi = float(x.min()), float(x.max())
+            if lo >= 0 and hi <= 1:
+                return x.to(torch.bool).to(self.device), dtype
+            for t in (torch.int16, torch.int32):
+                info = torch.iinfo(t)
+                if lo >= info.min and hi <= info.max:
+                    return x.to(t).to(self.device), dtype
+        return x.to(self.device), dtype
+
+    def __len__(self):
+        return len(self.batch_sampler)
+
+    def __iter__(self):
+        for idx in self.batch_sampler:
+            i = torch.as_tensor(idx, dtype=torch.long).to(self.device, non_blocking=True)
+            yield (
+                self._counts[i].to(self._counts_dtype),
+                self._std[i],
+                self._masks[i].to(self._masks_dtype),
+                {k: v[i] for k, v in self._meta.items()},
+            )
+
+
 class PolychromaticDataModule(pl.LightningDataModule):
     """DataModule for polychromatic (Laue) stills shoeboxes."""
 
@@ -102,8 +167,16 @@ class PolychromaticDataModule(pl.LightningDataModule):
         # None keeps the unseeded draw, so every run validates on different
         # shoeboxes and validation losses of two runs are not comparable.
         split_seed: int | None = None,
+        # Hold the dataset on the GPU and gather each training batch there
+        # (DeviceResidentBatches). Same batches as the default path; needs
+        # group_by_asu_id and room on the device for the standardized counts
+        # (4 bytes a pixel) plus the counts and masks (1-4 bytes a pixel).
+        # Validation, test and predict loaders are unchanged.
+        device_resident: bool = False,
     ):
         super().__init__()
+        self.device_resident = device_resident
+        self._resident = None
         self.split_seed = split_seed
         self.min_image_num = min_image_num
         self.max_image_num = max_image_num
@@ -345,6 +418,8 @@ class PolychromaticDataModule(pl.LightningDataModule):
         self.train_dataset = Subset(self.full_dataset, train_idx.tolist())
 
     def train_dataloader(self):
+        if self.device_resident and not self.group_by_asu_id:
+            raise ValueError("device_resident needs group_by_asu_id")
         if self.group_by_asu_id:
             sampler = GroupedAsuIdBatchSampler(
                 asu_ids=self.full_dataset.reference[self.group_by_key],
@@ -356,6 +431,15 @@ class PolychromaticDataModule(pl.LightningDataModule):
                 drop_last=False,
                 max_obs_per_hkl=self.max_obs_per_hkl,
             )
+            if self.device_resident:
+                if self._resident is None:
+                    device = "cuda" if torch.cuda.is_available() else "cpu"
+                    self._resident = DeviceResidentBatches(
+                        self.full_dataset, sampler, device
+                    )
+                else:
+                    self._resident.batch_sampler = sampler
+                return self._resident
             return DataLoader(
                 self.full_dataset,
                 batch_sampler=sampler,
