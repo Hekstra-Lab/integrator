@@ -658,3 +658,48 @@ def test_fast_config_changes_only_the_schedule_and_samples():
     counts, shoebox, mask, md = _batch()
     out = model._step((counts, shoebox, mask, md), "train")
     assert torch.isfinite(out["loss"])
+
+
+def test_img_config_adds_only_the_per_image_offset_and_it_trains():
+    """`_lorentz_d2_img_ema`: `_lorentz_d2_ema` plus `scale_n_images` 1000; the offset starts at 0 and gets gradient."""
+    import yaml
+
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_lorentz_d2_img_ema.yaml").read_text())
+    ref = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_lorentz_d2_ema.yaml").read_text())
+    assert cfg["integrator"]["args"].pop("scale_n_images") == 1000
+    assert cfg == ref
+    cfg["integrator"]["args"]["scale_n_images"] = 1000
+    model = construct_integrator(cfg).train()
+    sf = model.scale_fn
+    assert type(sf).__name__ == "LaueMLPScaleLorentzD2"
+    assert sf.net[0].in_features == 3 and sf.pe_frequencies == 0 and sf.n_images == 1000
+    offsets = [p for n, p in sf.named_parameters() if "image_log_scale" in n]
+    assert len(offsets) == 1 and offsets[0].numel() == 1000 and float(offsets[0].detach().abs().sum()) == 0.0
+    torch.manual_seed(0)
+    counts, shoebox, mask, md = _batch()
+    out = model._step((counts, shoebox, mask, md), "train")
+    assert torch.isfinite(out["loss"])
+    out["loss"].backward()
+    dead = [n for n, p in model.named_parameters()
+            if p.requires_grad and n.startswith(("encoders.", "scale_fn."))
+            and (p.grad is None or float(p.grad.abs().sum()) == 0)]
+    assert not dead, dead
+    seen = md["image_num"].long().unique()
+    assert bool((offsets[0].grad[seen] != 0).all())
+
+
+def test_mc4_config_changes_only_the_sample_count():
+    """`_lorentz_d2_ema_mc4`: `_lorentz_d2_ema` with mc_samples 4 and the 60-epoch schedule kept."""
+    import yaml
+
+    cfg = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_lorentz_d2_ema_mc4.yaml").read_text())
+    ref = yaml.safe_load((CONFIGS / "hewl1118_svae_merging_mlp_streak_pose_lorentz_d2_ema.yaml").read_text())
+    assert cfg["integrator"]["args"].pop("mc_samples") == 4 and ref["integrator"]["args"].pop("mc_samples") == 50
+    assert cfg == ref
+    cfg["integrator"]["args"]["mc_samples"] = 4
+    model = construct_integrator(cfg).train()
+    assert model.mc_samples == 4 and type(model.scale_fn).__name__ == "LaueMLPScaleLorentzD2"
+    torch.manual_seed(0)
+    counts, shoebox, mask, md = _batch()
+    out = model._step((counts, shoebox, mask, md), "train")
+    assert torch.isfinite(out["loss"])
