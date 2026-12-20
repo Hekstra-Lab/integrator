@@ -117,6 +117,9 @@ from integrator.model.scaling.svae_merging_gig import (
 from integrator.model.scaling.svae_merging_lorentz_d2 import (
     SVAEMergingLorentzD2Integrator,
 )
+from integrator.model.scaling.svae_merging_harmonic import (
+    SVAEMergingLorentzD2HarmonicIntegrator,
+)
 from integrator.model.scaling.svae_merging_careless_scale import (
     SVAEMergingCarelessScaleIntegrator,
     SVAEMergingCarelessScaleLogIntegrator,
@@ -192,6 +195,9 @@ REGISTRY = {
         "svae_merging_gig": SVAEMergingGIGIntegrator,
         # svae_merging with the Lorentz d^2 fixed in the scale and d removed from its MLP
         "svae_merging_lorentz_d2": SVAEMergingLorentzD2Integrator,
+        # svae_merging_lorentz_d2 with each Laue spot's pixel rate a sum over the orders of its ray
+        # in band, sum_k s(lam_k, d_k) I_{h_k} p + b; the signal split among orders by EM
+        "svae_merging_lorentz_d2_harmonic": SVAEMergingLorentzD2HarmonicIntegrator,
         # svae_merging with the anomalous difference as an empirical-Bayes
         # latent (amortized-merging 5aab1f0e)
         "svae_difference_merging": SVAEDifferenceMergingIntegrator,

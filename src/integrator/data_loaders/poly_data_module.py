@@ -173,8 +173,14 @@ class PolychromaticDataModule(pl.LightningDataModule):
         # (4 bytes a pixel) plus the counts and masks (1-4 bytes a pixel).
         # Validation, test and predict loaders are unchanged.
         device_resident: bool = False,
+        # Drop every row whose spot is a Laue harmonic sum (n_harmonics > 1,
+        # written by scripts/poly/add_harmonic_orders.py): the row's counts
+        # hold photons of other orders of the same ray, which a model that
+        # credits a spot to one reflection puts in the indexed one.
+        drop_harmonic_overlaps: bool = False,
     ):
         super().__init__()
+        self.drop_harmonic_overlaps = drop_harmonic_overlaps
         self.device_resident = device_resident
         self._resident = None
         self.split_seed = split_seed
@@ -288,6 +294,22 @@ class PolychromaticDataModule(pl.LightningDataModule):
         counts = counts[~all_dead]
         masks = masks[~all_dead]
         reference = {k: v[~all_dead] for k, v in reference.items()}
+
+        if self.drop_harmonic_overlaps:
+            if "n_harmonics" not in reference:
+                raise KeyError(
+                    "drop_harmonic_overlaps needs an 'n_harmonics' column; write "
+                    "one with scripts/poly/add_harmonic_orders.py and point "
+                    "shoebox_file_names.reference at its output"
+                )
+            single = torch.as_tensor(reference["n_harmonics"]) <= 1
+            logger.info(
+                "Removed %d rows whose spot is a harmonic sum (n_harmonics > 1)",
+                int((~single).sum()),
+            )
+            counts = counts[single]
+            masks = masks[single]
+            reference = {k: v[single] for k, v in reference.items()}
 
         # Image range, so the batch cut is a config knob rather than something
         # baked into a dataset at shoebox-build time. `mksbox --max-images`

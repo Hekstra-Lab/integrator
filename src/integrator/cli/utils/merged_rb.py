@@ -240,6 +240,16 @@ def merge(
     scale below that fraction of the median scale; `n_obs` and `obs_table` then count
     and list only the observations kept.
 
+    With `order_asu`, `order_scale` and `order_d` in `obs` ((N, 1+K), column 0 the indexed
+    order, -1 where there is none; `svae_merging_lorentz_d2_harmonic` supplies them), a spot is
+    the sum of the orders of its ray: J_i estimates sum_k s_ik x_{h_k}. The fit's pixel weights
+    use that summed rate, and each order k gives its own measurement
+
+        y_ik = (J_i - sum_{j != k} s_ij x_{h_j}) / s_ik,    v_ik = V_i / s_ik^2 + eta^2 x_{h_k}^2,
+
+    the other orders taken at the current merged values, which the passes iterate (back-fitting
+    to the joint least-squares solution). Without those keys nothing changes.
+
     `lorentz_d2` (default False) merges J / (s d^2) in place of J / s: the scale times the
     d^2 of the Laue Lorentz factor lambda^4 / (2 sin^2 theta) = 2 lambda^2 d^2, divided by its
     mean over the observations kept. That factor is constant within a reflection, so the
@@ -263,6 +273,17 @@ def merge(
     if n_iter < 1:
         raise ValueError("n_iter must be at least 1")
     g = obs["asu_id"].cpu().numpy().astype(np.int64)
+    harmonic = "order_asu" in obs
+    if harmonic:
+        if lorentz_d2 or return_obs:
+            raise ValueError("the harmonic merge does not implement lorentz_d2 or return_obs")
+        o_asu = obs["order_asu"].cpu().numpy().astype(np.int64)
+        o_s = obs["order_scale"].cpu().double().numpy()
+        pr, pc = np.nonzero(o_asu >= 0)
+        pair_g, pair_s = o_asu[pr, pc], o_s[pr, pc]
+        pair_d = obs["order_d"].cpu().double().numpy()[pr, pc]
+        logger.info("merged rb: harmonic orders, %d observations give %d (observation, order) pairs",
+                    len(g), len(pr))
     if lorentz_d2:
         d2 = obs["d"].double().pow(2)
         f = d2 / d2.mean()
@@ -274,18 +295,31 @@ def merge(
     inv_d2 = 1.0 / np.square(obs["d"].cpu().numpy().astype(np.float64))
     edges = np.quantile(inv_d2, np.linspace(0, 1, n_shells + 1))
     shell = np.clip(np.searchsorted(edges, inv_d2, side="right") - 1, 0, n_shells - 1)
+    if harmonic:
+        shell = np.clip(np.searchsorted(edges, 1.0 / np.square(pair_d), side="right") - 1, 0, n_shells - 1)
+        g_obs, g = g, pair_g
     x = np.asarray(x_init, dtype=np.float64).copy()
     Vp = obs.get("Vp")
     eta = np.zeros(n_shells)
     u = np.ones(len(g))
+    n_rows = len(g_obs) if harmonic else len(g)
+    if harmonic:
+        u = np.ones(len(g))
     for it in range(n_iter):
+        if harmonic:
+            # each observation's predicted total over its orders, in units of its own scale
+            pred_pair = pair_s * np.maximum(x[pair_g], 0.0)
+            pred = np.bincount(pr, weights=pred_pair, minlength=n_rows)
+            s0 = obs["scale"].cpu().double().numpy()
+            x_eff = pred / np.maximum(s0, EPS)
         ys, vs = [], []
-        for a in range(0, len(g), chunk):
+        for a in range(0, n_rows, chunk):
             sl = slice(a, a + chunk)
+            x_fit = x[g[sl]] if not harmonic else x_eff[sl]
             r = fit_observations(
                 obs["counts"][sl].to(device), obs["mask"][sl].to(device), obs["profile"][sl].to(device),
                 obs["background"][sl].to(device), obs["scale"][sl].to(device),
-                torch.as_tensor(x[g[sl]], dtype=torch.float32, device=device),
+                torch.as_tensor(x_fit, dtype=torch.float32, device=device),
             )
             vstat = r["v_stat"]
             if Vp is not None:
@@ -293,6 +327,12 @@ def merge(
             ys.append(r["y"].double().cpu().numpy())
             vs.append(vstat.double().cpu().numpy())
         y, v_stat = np.concatenate(ys), np.concatenate(vs)
+        if harmonic:
+            # J and its variance in counts, then one measurement per (observation, order)
+            j_obs, vj_obs = y * s0, v_stat * s0 ** 2
+            ps = np.maximum(pair_s, EPS)
+            y = (j_obs[pr] - (pred[pr] - pred_pair)) / ps
+            v_stat = vj_obs[pr] / ps ** 2
         if estimate_scale_error:
             eta = estimate_eta(y, v_stat, g, n_hkl, shell, n_shells,
                                u=u if student_t_dof is not None else None)
@@ -348,6 +388,13 @@ def collect_observations(integrator, loader, device) -> tuple[dict[str, Tensor],
         p = profile_mean.reshape(b, -1)
         samples = zp.permute(1, 0, 2) if zp is not None and zp.dim() == 3 else None
         x_obs = torch.as_tensor(x_model[asu.cpu().numpy()], dtype=torch.float32, device=device)
+        if "order_asu" in out:
+            # a harmonic sum: weight the fit by the summed rate over the spot's orders
+            oa = out["order_asu"]
+            xo = torch.as_tensor(x_model, dtype=torch.float32, device=device)[oa.clamp(min=0)]
+            x_obs = (out["order_scale"] * xo.clamp(min=0) * (oa >= 0)).sum(1) / scale.clamp_min(EPS)
+            for k in ("order_asu", "order_scale", "order_d"):
+                keep.setdefault(k, []).append(out[k].detach().cpu() if k == "order_asu" else out[k].detach().float().cpu())
         r = fit_observations(c, m, p, bg, scale, x_obs, profile_samples=samples)
         for k, v in (("counts", c), ("mask", m), ("profile", p), ("background", bg), ("scale", scale),
                      ("d", metadata["d"].reshape(-1)), ("asu_id", asu), ("Vp", r["Vp"])):

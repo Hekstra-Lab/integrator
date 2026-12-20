@@ -21,6 +21,8 @@ same vector) and its centricity (a multiple of a centric index is centric).
     python scripts/poly/add_harmonic_orders.py <data_dir> "P 43 21 2" --ref metadata_merge.pt \
         --out metadata_merge_harmonic.pt [--lambda-min 0.96 --lambda-max 1.26 --dmin 1.81]
 
+Also writes --table-out (default asu_id_to_hkl_harmonic.pt): asu_id_to_hkl.pt with a row per new id, its anomalous
+canonical index (the convention of the existing table), for integrator.args.asu_id_to_hkl_path.
 The band defaults to dataset.yaml's crystal.lambda_min/lambda_max and dmin to the smallest d in the file.
 Prints the n_hkl a config must carry when new ids were needed.
 """
@@ -34,6 +36,7 @@ import reciprocalspaceship as rs
 import torch
 
 from integrator.io import load_data, read_dataset_spec, save_data
+from integrator.utils.asu import canonical_hkl
 
 
 def other_orders(hkl: np.ndarray, lam: np.ndarray, d: np.ndarray, lmin: float, lmax: float, dmin: float):
@@ -77,13 +80,15 @@ def main():
     ap.add_argument("space_group")
     ap.add_argument("--ref", default="metadata_merge.pt")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--table-out", default="asu_id_to_hkl_harmonic.pt")
+    ap.add_argument("--table-only", action="store_true", help="write only the table, leaving --out as it is")
     ap.add_argument("--lambda-min", type=float, default=None)
     ap.add_argument("--lambda-max", type=float, default=None)
     ap.add_argument("--dmin", type=float, default=None)
     a = ap.parse_args()
 
     out_path = a.data_dir / a.out
-    if out_path.exists():
+    if out_path.exists() and not a.table_only:
         raise FileExistsError(f"{out_path} exists; choose another --out")
     spec = read_dataset_spec(str(a.data_dir)) or {}
     crystal = spec.get("crystal") or {}
@@ -126,13 +131,21 @@ def main():
     ohkl = h0 * ms[:, None]
 
     def ids_for(hk, table, anomalous, start):
-        out, new = np.empty(len(hk), np.int64), {}
+        """Existing id per row of hk, or a new one from start; also the first row of each new id."""
+        out, new, first = np.empty(len(hk), np.int64), {}, []
         for i, k in enumerate(keys(hk, anomalous).tolist()):
-            out[i] = table[k] if k in table else new.setdefault(k, start + len(new))
-        return out, len(new)
+            if k in table:
+                out[i] = table[k]
+            else:
+                if k not in new:
+                    new[k] = start + len(new)
+                    first.append(i)
+                out[i] = new[k]
+        return out, np.asarray(first, np.int64)
 
     n_hkl_in = int(asu.max()) + 1
-    o_asu, n_new = ids_for(ohkl, asu_of, True, n_hkl_in)
+    o_asu, first_new = ids_for(ohkl, asu_of, True, n_hkl_in)
+    n_new = len(first_new)
     o_nonanom, _ = ids_for(ohkl, nonanom_of, False, int(nonanom.max()) + 1)
     print(f"orders {len(rows)}: {n_new} reflections never observed as a row (new asu ids "
           f"{n_hkl_in}..{n_hkl_in + n_new - 1})", flush=True)
@@ -164,8 +177,23 @@ def main():
     sizes = np.bincount(np.unique(np.stack([group, nonanom], 1), axis=0)[:, 0])
     print(f"orders per row: up to {k_max}; harmonic groups {sizes.size} from {np.unique(nonanom).size} nonanom ids, "
           f"largest {sizes.max()} ids, {int((sizes > 1).sum())} with more than one", flush=True)
-    save_data(ref, str(out_path))
+    if not a.table_only:
+        save_data(ref, str(out_path))
     print(f"wrote {out_path}; a config using the harmonic orders needs n_hkl >= {n_hkl_in + n_new}")
+
+    # the id -> Miller index table the merged exports read, extended by the new ids
+    table_path = a.data_dir / a.table_out
+    if table_path.exists():
+        raise FileExistsError(f"{table_path} exists; choose another --table-out")
+    table = torch.load(a.data_dir / "asu_id_to_hkl.pt", weights_only=False)
+    table = torch.as_tensor(table).long()
+    if table.shape[0] != n_hkl_in:
+        raise ValueError(f"asu_id_to_hkl.pt has {table.shape[0]} rows, the metadata {n_hkl_in} ids")
+    if n_new:
+        new_hkl = canonical_hkl(ohkl[first_new], sg, anomalous=True)
+        table = torch.cat([table, torch.as_tensor(new_hkl, dtype=torch.long)])
+    torch.save(table, table_path)
+    print(f"wrote {table_path} ({table.shape[0]} rows); set integrator.args.asu_id_to_hkl_path to it")
 
 
 if __name__ == "__main__":

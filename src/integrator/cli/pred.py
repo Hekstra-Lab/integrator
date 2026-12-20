@@ -235,7 +235,10 @@ def _write_merged_rb(integrator, data_loader, metadata_path, crystal_yaml, out_p
         logger.info("merged rb: wrote %s", obs_path)
     if not write_mtz:
         return
-    hkl = _load_asu_hkl(metadata_path.parent / "asu_id_to_hkl.pt")
+    # a model whose ids extend the dataset's table (svae_merging_lorentz_d2_harmonic) names its own
+    table = getattr(integrator, "asu_id_to_hkl_path", None)
+    table = Path(table) if table else None
+    hkl = _load_asu_hkl(table or metadata_path.parent / "asu_id_to_hkl.pt")
     crystal = _yaml.safe_load(Path(crystal_yaml).read_text())
     cell = gemmi.UnitCell(*crystal["cell"])
     sg = gemmi.SpaceGroup(str(crystal.get("space_group", "P1")).split("(")[0].strip())
@@ -245,7 +248,7 @@ def _write_merged_rb(integrator, data_loader, metadata_path, crystal_yaml, out_p
     F[seen], sigF[seen] = french_wilson(hkl[seen], res.I[seen], res.sigI[seen], cell, sg)
     _finalize_merged_mtz(F, sigF, res.I, res.sigI, seen=seen, metadata_path=metadata_path,
                          crystal_yaml_path=Path(crystal_yaml), out_path=out_path,
-                         asu_id_to_hkl_path=None)
+                         asu_id_to_hkl_path=table)
     with open(Path(out_path).with_suffix(".eta.csv"), "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["shell", "inv_d2_lo", "inv_d2_hi", "eta"])
@@ -510,6 +513,7 @@ def main():
                     "svae_merging_bg_gate",
                     "svae_merging_gig",
                     "svae_merging_lorentz_d2",
+                    "svae_merging_lorentz_d2_harmonic",
                     "svae_difference_merging",
                     "svae_merging_refinement",
                     "svae_pixel_refinement",
@@ -555,11 +559,13 @@ def main():
                             finalize_loader = data_loader.predict_dataloader()
                         integrator.finalize_merge(finalize_loader)
                     if need_merged:
+                        table = getattr(integrator, "asu_id_to_hkl_path", None)
                         write_merged_mtz_from_integrator(
                             integrator=integrator,
                             metadata_path=data_dir / ref_name,
                             crystal_yaml_path=crystal_yaml,
                             out_path=out_path,
+                            asu_id_to_hkl_path=Path(table) if table else None,
                         )
                     if need_rb or need_obs:
                         _write_merged_rb(
