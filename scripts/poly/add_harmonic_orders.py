@@ -20,6 +20,8 @@ same vector) and its centricity (a multiple of a centric index is centric).
 
     python scripts/poly/add_harmonic_orders.py <data_dir> "P 43 21 2" --ref metadata_merge.pt \
         --out metadata_merge_harmonic.pt [--lambda-min 0.96 --lambda-max 1.26 --dmin 1.81]
+    python scripts/poly/add_harmonic_orders.py <sim merge dir> "P 21 21 21" --ref metadata.npy \
+        --out metadata_merge_harmonic.pt --asu-key canonical --lambda-min 1.02 --lambda-max 1.18
 
 Also writes --table-out (default asu_id_to_hkl_harmonic.pt): asu_id_to_hkl.pt with a row per new id, its anomalous
 canonical index (the convention of the existing table), for integrator.args.asu_id_to_hkl_path.
@@ -85,6 +87,10 @@ def main():
     ap.add_argument("--lambda-min", type=float, default=None)
     ap.add_argument("--lambda-max", type=float, default=None)
     ap.add_argument("--dmin", type=float, default=None)
+    ap.add_argument("--asu-key", choices=["isym", "canonical"], default="isym",
+                    help="how the file's asu_id was made: isym, the pooled ASU index plus the symmetry operator's "
+                         "parity (hewl_1118; centric (+) and (-) apart); canonical, canonical_hkl(anomalous=True) "
+                         "(prepare_asu_ids.py --anomalous, the DHFR simulations; centric (+) and (-) one id)")
     a = ap.parse_args()
 
     out_path = a.data_dir / a.out
@@ -107,13 +113,20 @@ def main():
     sg = gemmi.SpaceGroup(a.space_group)
     print(f"band [{lmin:.4f}, {lmax:.4f}] A, dmin {dmin:.4f} A, {len(hkl)} rows", flush=True)
 
-    # asu_id is the pooled ASU index plus the parity of the symmetry operator that maps an index into the ASU, which
-    # keeps (+) and (-) apart for centric reflections too; nonanom_id is the pooled index. Both lookups are read off
-    # the rows and checked to be one-to-one.
+    # With --asu-key isym, asu_id is the pooled ASU index plus the parity of the symmetry operator that maps an index
+    # into the ASU, which keeps (+) and (-) apart for centric reflections too; with --asu-key canonical it is
+    # canonical_hkl(anomalous=True), which does not. nonanom_id is the pooled index. Both lookups are read off the rows
+    # and checked to be one-to-one.
+    def pack(h):
+        h = h.astype(np.int64) + 512
+        return (h[:, 0] * 1024 + h[:, 1]) * 1024 + h[:, 2]
+
     def keys(hk, anomalous):
-        a, isym = rs.utils.hkl_to_asu(np.asarray(hk, dtype=np.int32), sg)
-        a = a.astype(np.int64) + 512
-        k = (a[:, 0] * 1024 + a[:, 1]) * 1024 + a[:, 2]
+        hk = np.asarray(hk, dtype=np.int32)
+        if anomalous and a.asu_key == "canonical":
+            return pack(canonical_hkl(hk, sg, anomalous=True))
+        asu_hkl, isym = rs.utils.hkl_to_asu(hk, sg)
+        k = pack(asu_hkl)
         return (k * 2 + isym % 2) if anomalous else k
 
     def lookup(ids, anomalous):

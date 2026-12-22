@@ -29,3 +29,49 @@ def test_components_link_chains_and_leave_singletons():
     comp = mod.components(np.array([0, 3, 4]), np.array([1, 4, 5]), 7)
     assert comp[0] == comp[1] and comp[3] == comp[4] == comp[5]
     assert len({comp[0], comp[2], comp[3], comp[6]}) == 4 and sorted(set(comp.tolist())) == list(range(4))
+
+
+def _run_main(monkeypatch, data_dir, *args):
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["add_harmonic_orders.py", str(data_dir), "P 21 21 21", *args])
+    mod.main()
+
+
+def test_canonical_asu_key_reads_the_simulation_convention(tmp_path, monkeypatch):
+    import gemmi
+    import pytest
+    import torch
+
+    from integrator.utils.asu import canonical_hkl
+
+    # P 21 21 21 cell; (2,4,6) at 1.8 A has order 3 at 1.2 A, which is the row (3,6,9); (1,0,2) is centric and
+    # observed as both (+) and (-), one id under canonical_hkl(anomalous=True) and two under the isym key
+    sg = gemmi.SpaceGroup("P 21 21 21")
+    cell = gemmi.UnitCell(34.3, 45.6, 99.0, 90, 90, 90)
+    hkl = np.array([[2, 4, 6], [3, 6, 9], [1, 0, 2], [-1, 0, -2], [1, 2, 3]])
+    canon = canonical_hkl(hkl, sg, anomalous=True)
+    _, asu = np.unique(canon, axis=0, return_inverse=True)
+    _, nonanom = np.unique(canonical_hkl(hkl, sg, anomalous=False), axis=0, return_inverse=True)
+    table = np.unique(canon, axis=0)
+    ref = {
+        "H": torch.tensor(hkl[:, 0], dtype=torch.float32),
+        "K": torch.tensor(hkl[:, 1], dtype=torch.float32),
+        "L": torch.tensor(hkl[:, 2], dtype=torch.float32),
+        "wavelength": torch.tensor([1.8, 1.2, 1.5, 1.5, 1.5]),
+        "d": torch.tensor([cell.calculate_d(list(map(int, h))) for h in hkl], dtype=torch.float32),
+        "asu_id": torch.as_tensor(asu.ravel()),
+        "nonanom_id": torch.as_tensor(nonanom.ravel()),
+    }
+    torch.save(ref, tmp_path / "metadata.pt")
+    torch.save(torch.as_tensor(table), tmp_path / "asu_id_to_hkl.pt")
+    band = ["--ref", "metadata.pt", "--lambda-min", "1.0", "--lambda-max", "1.9", "--dmin", "0.5"]
+
+    with pytest.raises(ValueError, match="asu_id is not a function"):
+        _run_main(monkeypatch, tmp_path, *band, "--out", "isym.pt")
+    _run_main(monkeypatch, tmp_path, *band, "--out", "canon.pt", "--asu-key", "canonical", "--table-out", "t.pt")
+    out = torch.load(tmp_path / "canon.pt", weights_only=False)
+    assert int(out["harmonic_asu_id_1"][0]) == int(asu.ravel()[1])
+    assert float(out["harmonic_wavelength_1"][0]) == pytest.approx(1.2)
+    assert out["harmonic_group_id"][0] == out["harmonic_group_id"][1]
+    assert torch.load(tmp_path / "t.pt", weights_only=False).shape[0] == table.shape[0]
