@@ -1,0 +1,85 @@
+# mos005_m0_default_svae_merging_mlp_streak_pose_lorentz_d2_img_ema_harmonic: mos005_m0_default_svae_merging_mlp_streak_pose_lorentz_d2_img_ema.yaml with integrator.name svae_merging_lorentz_d2_harmonic and the data it needs,
+# as configs/poly/hewl1118_..._img_ema_harmonic.yaml: metadata_merge_harmonic.pt (scripts/poly/add_harmonic_orders.py
+# --asu-key canonical --lambda-min 1.02 --lambda-max 1.18), its 6 order slots as extra_columns, batches grouped by
+# harmonic_group_id, n_hkl 36106 (45 reflections reached only as another row's order) and asu_id_to_hkl_harmonic.pt.
+mode: polychromatic
+integrator:
+  name: svae_merging_lorentz_d2_harmonic
+  args:
+    encoder_out: 32
+    mc_samples: 50
+    data_dim: 2d
+    d: 1
+    h: 25
+    w: 25
+    dmin: 1.63
+    n_hkl: 36106
+    asu_id_to_hkl_path: asu_id_to_hkl_harmonic.pt
+    responsibility_gate_init: -2.0
+    wilson_alpha: 1.0
+    wilson_centric_prior: true
+    merge_kl_weight: 1.0
+    scaling_lr: 0.001
+    scale_laue_spectral: false
+    scale_spectrum_degree: 40
+    scale_laue_mlp: true
+    scale_head_init_std: 0.05
+    scale_lambda_min: 1.01
+    scale_lambda_max: 1.19
+    scale_beam_center: [2074.5, 2181.5]
+    scale_r_max: 1721.0
+    scale_mlp_hidden: 64
+    scale_mlp_layers: 4
+    scale_n_images: 181
+    predict_keys: [refl_ids, is_test, qi_mean, qi_var, qbg_mean, qbg_var, d, wavelength, asu_id, H, K, L]
+optimizer: {lr: 0.001, weight_decay: 0.0, lr_schedule: cosine_warmup, warmup_epochs: 5, lr_min: 1.0e-05}
+surrogates:
+  qp:
+    name: streak_pose_profile
+    args:
+      input_dim: 32
+      output_dim: 625
+      beam_center: [2074.5, 2181.5]
+      lambda_min: 1.01
+      lambda_max: 1.19
+      profile_shape: [1, 25, 25]
+      n_components: 3
+      init_grid_scale: 1.0
+      pose_sd_u: 1.0
+      pose_sd_v: 1.0
+      pose_sd_psi_deg: 3.0
+loss:
+  name: monochromatic_wilson
+  args: {init_G: 1528.8, init_B: 14.9, b_min: 1.0, intensity_kl_weight: 0.0, background_kl_weight: 1.0,
+    profile_kl_weight: 1.0, bg_rate: 1.0, bg_concentration: 1.0, n_bins: 30, lp_correction: false}
+data_loader:
+  name: polychromatic_data
+  args:
+    data_dir: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge
+    batch_size: 2048
+    validation_split: 0.2
+    num_workers: 8
+    include_test: true
+    subset_size: null
+    resolution_cutoff: null
+    min_valid_pixels: 10
+    transform: anscombe
+    group_by_asu_id: true
+    group_by_key: harmonic_group_id
+    extra_columns: [harmonic_asu_id_1, harmonic_wavelength_1, harmonic_d_1, harmonic_asu_id_2, harmonic_wavelength_2, harmonic_d_2, harmonic_asu_id_3, harmonic_wavelength_3, harmonic_d_3, harmonic_asu_id_4, harmonic_wavelength_4, harmonic_d_4, harmonic_asu_id_5, harmonic_wavelength_5, harmonic_d_5, harmonic_asu_id_6, harmonic_wavelength_6, harmonic_d_6]
+    max_obs_per_hkl: null
+    shoebox_file_names: {data_dir: /n/holylabs/hekstra_lab/Users/laldama/data/sims/paper_full/mos005/shoeboxes/pc_m0_default_25_merge,
+      counts: counts.npy, masks: masks.npy, reference: metadata_merge_harmonic.pt, standardized_counts: null}
+trainer: {max_epochs: 60, accelerator: gpu, devices: 1, logger: true, precision: '32', check_val_every_n_epoch: 5,
+  log_every_n_steps: 10, deterministic: false, enable_checkpointing: true, gradient_clip_val: 1.0, gradient_clip_algorithm: norm,
+  ema_decay: 0.9999, ema_start_epoch: 40}
+checkpoint: {save_top_k: -1, every_n_epochs: 5}
+encoders:
+- name: profile_encoder
+  args:
+    data_dim: 2d
+    encoder_out: 32
+    input_shape: [25, 25]
+    output_activation: none
+- name: intensity_encoder
+  args: {data_dim: 2d, encoder_out: 32}
