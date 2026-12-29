@@ -227,3 +227,48 @@ def test_drop_option_needs_the_column(tmp_path):
                                  shoebox_file_names={"counts": "counts.npy", "masks": "masks.npy", "reference": "without.pt"})
     with pytest.raises(KeyError, match="n_harmonics"):
         dm.setup()
+
+
+def _harmonic_obs(rows, truth, p_pix=49):
+    prof = torch.exp(-((torch.arange(p_pix) - 24.0) ** 2) / 20.0)
+    prof = prof / prof.sum()
+    n, k_max = len(rows), 1 + max(len(r[2]) for r in rows)
+    bg = torch.full((n,), 2.0)
+    order_asu = torch.full((n, k_max), -1, dtype=torch.long)
+    order_scale = torch.zeros(n, k_max)
+    counts = torch.zeros(n, p_pix)
+    for i, (a0, s0, others) in enumerate(rows):
+        order_asu[i, 0], order_scale[i, 0] = a0, s0
+        total = s0 * truth[a0]
+        for k, (a, s) in enumerate(others, start=1):
+            order_asu[i, k], order_scale[i, k] = a, s
+            total += s * truth[a]
+        counts[i] = total * prof + bg[i]
+    return {"counts": counts, "mask": torch.ones(n, p_pix), "profile": prof.expand(n, -1).clone(), "background": bg,
+            "scale": order_scale[:, 0].clone(), "d": torch.full((n,), 2.5), "asu_id": order_asu[:, 0].clone(),
+            "order_asu": order_asu, "order_scale": order_scale, "order_d": torch.full((n, k_max), 2.5)}
+
+
+def test_em_split_recovers_overlapped_intensities_when_each_order_is_also_seen_alone():
+    truth = np.array([400.0, 900.0])
+    rows = [(0, 1.0, []), (1, 0.7, [])] * 4 + [(0, s0, [(1, s1)]) for s0, s1 in ((0.9, 0.5), (1.1, 0.6), (0.8, 0.4))]
+    em = merge(_harmonic_obs(rows, truth), 2, truth * 1.2, n_iter=60, estimate_scale_error=False,
+               harmonic_split="em")
+    np.testing.assert_allclose(em.I, truth, rtol=1e-3)
+    assert em.n_obs.tolist() == [7, 7]
+
+
+def test_em_split_of_orders_only_seen_together_stays_finite_and_reproduces_each_spot():
+    truth = np.array([400.0, 900.0])
+    rows = [(0, s0, [(1, s1)]) for s0, s1 in ((0.9, 0.85), (1.1, 1.0), (0.8, 0.78), (1.0, 0.95))]
+    obs = _harmonic_obs(rows, truth)
+    em = merge(obs, 2, np.array([700.0, 600.0]), n_iter=3, estimate_scale_error=False, harmonic_split="em")
+    assert np.all(np.isfinite(em.I)) and np.all(em.I > 0)
+    s = obs["order_scale"].double().numpy()
+    totals = s @ em.I
+    np.testing.assert_allclose(totals, s @ truth, rtol=0.02)
+
+
+def test_harmonic_split_must_be_known():
+    with pytest.raises(ValueError, match="harmonic_split"):
+        merge(_harmonic_obs([(0, 1.0, [])], np.array([1.0])), 1, np.ones(1), harmonic_split="bad")

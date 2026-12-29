@@ -38,7 +38,8 @@
 # Student-t (merged_rb_t<nu>.mtz, scored in merged_score_rb_t<nu>); MERGED_RB_OBS=1 also writes the rb
 # export's per-observation fit (<rb_name>.obs.csv); MERGED_RB_MIN_SCALE_FRAC=<f> leaves out observations with
 # scale below f x median (merged_rb_s<f>.mtz, scored in merged_score_rb_s<f>); MERGED_RB_LORENTZ_D2=1
-# merges J / (s d^2) (suffix _d2). PHENIX_PDB swaps the start model. PHENIX_EFF1/PHENIX_EFF2 swap the effs, e.g. for
+# merges J / (s d^2) (suffix _d2); MERGED_RB_HARMONIC_SPLIT=em shares a harmonic spot's J among its orders by the
+# model's Multinomial split (suffix _em). PHENIX_PDB swaps the start model. PHENIX_EFF1/PHENIX_EFF2 swap the effs, e.g. for
 # the I-column variants, with REFINE_TAG keeping the two refinements apart.
 # PREDICT_ENV, PREDICT_EXPORT (deconv | rb | lc) and PREDICT_CONFIG set the predict
 # step's env, exported intensity and config (run_pipeline.py --predict-*). For
@@ -118,6 +119,7 @@ fi
     ${MERGED_RB_OBS:+--merged-rb-obs} \
     ${MERGED_RB_MIN_SCALE_FRAC:+--merged-rb-min-scale-frac "$MERGED_RB_MIN_SCALE_FRAC"} \
     ${MERGED_RB_LORENTZ_D2:+--merged-rb-lorentz-d2} \
+    ${MERGED_RB_HARMONIC_SPLIT:+--merged-rb-harmonic-split "$MERGED_RB_HARMONIC_SPLIT"} \
     ${PHENIX_PDB:+--phenix-pdb "$PHENIX_PDB"} \
     ${PHENIX_EFF1:+--phenix-eff1 "$PHENIX_EFF1"} \
     ${PHENIX_EFF2:+--phenix-eff2 "$PHENIX_EFF2"}

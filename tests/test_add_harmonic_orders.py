@@ -4,6 +4,7 @@ import importlib.util
 import pathlib
 
 import numpy as np
+import pytest
 
 spec = importlib.util.spec_from_file_location(
     "add_harmonic_orders", pathlib.Path(__file__).parents[1] / "scripts/poly/add_harmonic_orders.py"
@@ -75,3 +76,35 @@ def test_canonical_asu_key_reads_the_simulation_convention(tmp_path, monkeypatch
     assert float(out["harmonic_wavelength_1"][0]) == pytest.approx(1.2)
     assert out["harmonic_group_id"][0] == out["harmonic_group_id"][1]
     assert torch.load(tmp_path / "t.pt", weights_only=False).shape[0] == table.shape[0]
+
+
+def test_systematically_absent_orders_are_dropped(tmp_path, monkeypatch):
+    import gemmi
+    import torch
+
+    from integrator.utils.asu import canonical_hkl
+
+    # (6,0,0) at 1.4 A in [1.0, 1.9]: orders 5 (1.68), 7 (1.20), 8 (1.05); h00 needs h even in P 21 21 21
+    sg = gemmi.SpaceGroup("P 21 21 21")
+    cell = gemmi.UnitCell(34.3, 45.6, 99.0, 90, 90, 90)
+    hkl = np.array([[6, 0, 0], [1, 2, 3]])
+    canon = canonical_hkl(hkl, sg, anomalous=True)
+    ref = {
+        "H": torch.tensor(hkl[:, 0], dtype=torch.float32),
+        "K": torch.tensor(hkl[:, 1], dtype=torch.float32),
+        "L": torch.tensor(hkl[:, 2], dtype=torch.float32),
+        "wavelength": torch.tensor([1.4, 1.5]),
+        "d": torch.tensor([cell.calculate_d(list(map(int, h))) for h in hkl], dtype=torch.float32),
+        "asu_id": torch.tensor([0, 1]),
+        "nonanom_id": torch.tensor([0, 1]),
+    }
+    torch.save(ref, tmp_path / "metadata.pt")
+    torch.save(torch.as_tensor(canon), tmp_path / "asu_id_to_hkl.pt")
+    band = ["--ref", "metadata.pt", "--lambda-min", "1.0", "--lambda-max", "1.9", "--dmin", "0.5", "--asu-key", "canonical"]
+    _run_main(monkeypatch, tmp_path, *band, "--out", "a.pt", "--table-out", "ta.pt")
+    out = torch.load(tmp_path / "a.pt", weights_only=False)
+    assert out["n_harmonics"].tolist() == [2, 1]
+    assert float(out["harmonic_wavelength_1"][0]) == pytest.approx(1.05)
+    assert torch.load(tmp_path / "ta.pt", weights_only=False)[2].tolist() == [8, 0, 0]
+    _run_main(monkeypatch, tmp_path, *band, "--out", "b.pt", "--table-out", "tb.pt", "--keep-absent")
+    assert torch.load(tmp_path / "b.pt", weights_only=False)["n_harmonics"].tolist() == [4, 1]

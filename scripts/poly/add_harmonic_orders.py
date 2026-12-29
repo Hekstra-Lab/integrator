@@ -87,6 +87,9 @@ def main():
     ap.add_argument("--lambda-min", type=float, default=None)
     ap.add_argument("--lambda-max", type=float, default=None)
     ap.add_argument("--dmin", type=float, default=None)
+    ap.add_argument("--keep-absent", action="store_true",
+                    help="keep orders whose index is systematically absent (the behaviour before this option; "
+                         "they diffract nothing, so the merge would split signal into them)")
     ap.add_argument("--asu-key", choices=["isym", "canonical"], default="isym",
                     help="how the file's asu_id was made: isym, the pooled ASU index plus the symmetry operator's "
                          "parity (hewl_1118; centric (+) and (-) apart); canonical, canonical_hkl(anomalous=True) "
@@ -139,9 +142,14 @@ def main():
     asu_of, nonanom_of = lookup(asu, True), lookup(nonanom, False)
 
     rows, ms, n = other_orders(hkl, lam, d, lmin, lmax, dmin)
-    print(f"rows with another in-band order: {np.unique(rows).size} ({np.unique(rows).size / len(hkl):.4%})", flush=True)
     h0 = hkl[rows] // n[rows, None]
     ohkl = h0 * ms[:, None]
+    if not a.keep_absent:  # a systematically absent order diffracts no photons
+        ops = sg.operations()
+        present = np.array([not ops.is_systematically_absent(h) for h in ohkl.tolist()], dtype=bool)
+        print(f"orders systematically absent, dropped: {int((~present).sum())} of {len(rows)}", flush=True)
+        rows, ms, ohkl = rows[present], ms[present], ohkl[present]
+    print(f"rows with another in-band order: {np.unique(rows).size} ({np.unique(rows).size / len(hkl):.4%})", flush=True)
 
     def ids_for(hk, table, anomalous, start):
         """Existing id per row of hk, or a new one from start; also the first row of each new id."""

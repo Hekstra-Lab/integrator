@@ -221,6 +221,7 @@ def merge(
     student_t_dof: float | None = None,
     min_scale_frac: float | None = None,
     lorentz_d2: bool = False,
+    harmonic_split: str = "backfit",
 ) -> MergedRB:
     """Iterate weights, eta and the GLS merge from the model's own E[I_h].
 
@@ -250,6 +251,17 @@ def merge(
     the other orders taken at the current merged values, which the passes iterate (back-fitting
     to the joint least-squares solution). Without those keys nothing changes.
 
+    `harmonic_split` (default "backfit", the measurement above) chooses how a spot's J_i is
+    shared among its orders. "em" splits it as the model's Multinomial does, at the current
+    merged values: w_ik = s_ik x_{h_k} / sum_j s_ij x_{h_j},
+
+        y_ik = w_ik J_i / s_ik,    v_ik = w_ik^2 V_i / s_ik^2 + eta^2 x_{h_k}^2,
+
+    and the passes iterate that EM step. The back-fit is a Jacobi iteration, which grows without
+    bound when orders are only ever seen together (on hewl_1118, I(14,14,0) = -615,397 +- 916,806
+    after 3 passes); the split never subtracts, so y_ik keeps J_i's sign, and an order never seen
+    alone keeps the split at the start values (the model's E[I_h]).
+
     `lorentz_d2` (default False) merges J / (s d^2) in place of J / s: the scale times the
     d^2 of the Laue Lorentz factor lambda^4 / (2 sin^2 theta) = 2 lambda^2 d^2, divided by its
     mean over the observations kept. That factor is constant within a reflection, so the
@@ -274,6 +286,8 @@ def merge(
         raise ValueError("n_iter must be at least 1")
     g = obs["asu_id"].cpu().numpy().astype(np.int64)
     harmonic = "order_asu" in obs
+    if harmonic_split not in ("backfit", "em"):
+        raise ValueError(f"harmonic_split must be backfit or em, not {harmonic_split!r}")
     if harmonic:
         if lorentz_d2 or return_obs:
             raise ValueError("the harmonic merge does not implement lorentz_d2 or return_obs")
@@ -331,8 +345,15 @@ def merge(
             # J and its variance in counts, then one measurement per (observation, order)
             j_obs, vj_obs = y * s0, v_stat * s0 ** 2
             ps = np.maximum(pair_s, EPS)
-            y = (j_obs[pr] - (pred[pr] - pred_pair)) / ps
-            v_stat = vj_obs[pr] / ps ** 2
+            if harmonic_split == "em":
+                tot = pred[pr]
+                # a spot whose orders are all at x <= 0 gives its counts to the indexed order
+                w = np.where(tot > EPS, pred_pair / np.maximum(tot, EPS), (pc == 0).astype(np.float64))
+                y = w * j_obs[pr] / ps
+                v_stat = w ** 2 * vj_obs[pr] / ps ** 2
+            else:
+                y = (j_obs[pr] - (pred[pr] - pred_pair)) / ps
+                v_stat = vj_obs[pr] / ps ** 2
         if estimate_scale_error:
             eta = estimate_eta(y, v_stat, g, n_hkl, shell, n_shells,
                                u=u if student_t_dof is not None else None)

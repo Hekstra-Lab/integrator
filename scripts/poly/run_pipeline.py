@@ -172,6 +172,13 @@ def parse_args():
              "and scored in merged_score_rb[...]_d2, beside the export without it. Off by default.",
     )
     p.add_argument(
+        "--merged-rb-harmonic-split", choices=["backfit", "em"], default=None,
+        help="with --merged-export rb and a harmonic model: share each spot's J among its orders "
+             "by the model's Multinomial split (em) instead of the back-fit (pred.py "
+             "--merged-rb-harmonic-split), written as merged_rb[...]_em.mtz and scored in "
+             "merged_score_rb[...]_em, beside the back-fit export. Off by default.",
+    )
+    p.add_argument(
         "--merged-rb-obs", action="store_true",
         help="with --merged-export rb: also write the rb export's per-observation fit "
              "(pred.py --write-merged-rb-obs) as <rb_name>.obs.csv beside the MTZ. With "
@@ -915,8 +922,10 @@ def run_merged_model(cfg, run_dir: Path, steps, args) -> None:
         dof = getattr(args, "merged_rb_student_t_dof", None) if rb else None
         smin = getattr(args, "merged_rb_min_scale_frac", None) if rb else None
         d2 = bool(getattr(args, "merged_rb_lorentz_d2", False)) and rb
+        hsplit = getattr(args, "merged_rb_harmonic_split", None) if rb else None
+        em = hsplit == "em"
         rb_name = ("merged_rb" + (f"_t{dof:g}" if dof is not None else "")
-                   + (f"_s{smin:g}" if smin is not None else "") + ("_d2" if d2 else ""))
+                   + (f"_s{smin:g}" if smin is not None else "") + ("_d2" if d2 else "") + ("_em" if em else ""))
         mtz = pred_dir / f"epoch_{e:04d}" / (f"{rb_name}.mtz" if rb else "merged.mtz")
         if "predict" in steps:
             cmd = (f"python -m integrator.cli.pred -v --run-dir {run_dir} --ckpt {ckpt} "
@@ -924,7 +933,8 @@ def run_merged_model(cfg, run_dir: Path, steps, args) -> None:
                    + (f" --merged-rb-student-t-dof {dof:g} --write-merged-rb-obs" if dof is not None else "")
                    + (" --write-merged-rb-obs" if rb and dof is None and getattr(args, "merged_rb_obs", False) else "")
                    + (f" --merged-rb-min-scale-frac {smin:g}" if smin is not None else "")
-                   + (" --merged-rb-lorentz-d2" if d2 else ""))
+                   + (" --merged-rb-lorentz-d2" if d2 else "")
+                   + (" --merged-rb-harmonic-split em" if em else ""))
             run(in_env(cmd, pcfg.get("env")), dry=args.dry_run)
         work = mtz.parent / (rb_name.replace("merged_rb", "merged_score_rb") if rb else "merged_score")
         merged = work / "merged_0.mtz"
