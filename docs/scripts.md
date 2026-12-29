@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-396 scripts.
+397 scripts.
 
 ## Start here
 
@@ -62,6 +62,7 @@ per job, and it lives in the repo".
 | `poly/rb_predict_config.py` | Derive a predict config that asks for the Rao-Blackwellized columns. |
 | `poly/run_pipeline.py` * | Drive a trained Laue run through predict -> careless -> phenix -> peaks. |
 | `poly/scale_structure.py` | Which physical structure a per-observation Laue scale follows: per image, wavelength, polarization, detector, image x detector. |
+| `poly/stacked_profile_check.py` | Is a model's profile the reason its faint intensities read low? Stacked spots against the profiles it drew for them. |
 | `poly/train.slurm` * | Train the Laue integrator, with the training-figure dumps enabled. |
 
 ## Polychromatic chain: the SLURM stages

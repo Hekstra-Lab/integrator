@@ -28,7 +28,10 @@ Usage:
     python scripts/poly/compare_integrations.py --ref-mtz laue/integrated.mtz \
         --mtz export/preds_epoch_0059.mtz --data-dir <shoebox dir> \
         --fmodel-mtz <refine>/refined_2.mtz --out comparison.csv \
-        --ref-label laue_integrate --label <run>
+        --ref-label laue_integrate --label <run> [--rows-out rows.npz]
+
+`--rows-out` also writes those per-row values (d, E^2, b_ring, every intensity,
+SIGI and BG), which `stacked_profile_check.py select` draws its rows from.
 """
 
 from __future__ import annotations
@@ -57,6 +60,8 @@ def parse_args():
     p.add_argument("--d-edges", type=float, nargs="+", default=[99, 3.5, 2.5, 2.1, 1.9, 1.7])
     p.add_argument("--e2-edges", type=float, nargs="+", default=[0, 0.25, 0.5, 1.0, 2.0, 1e9])
     p.add_argument("--chunk", type=int, default=20000)
+    p.add_argument("--rows-out", type=Path, default=None,
+                   help="also write the per-row values the bins are cut from (npz), for stacked_profile_check.py")
     return p.parse_args()
 
 
@@ -133,6 +138,12 @@ def main():
     sig = {a.ref_label: ref["SIGI"].to_numpy(float), a.label: mod["SIGI"].to_numpy(float)}
     bgs = {a.ref_label: ref["BG"].to_numpy(float), a.label: mod["BG"].to_numpy(float)}
     flat = f"flat_r{a.radii[-1]:g}"
+    if a.rows_out is not None:
+        a.rows_out.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(a.rows_out, refl_id=np.arange(n), d=d, e2=e2, b_ring=b,
+                 **{k: v for k, v in est.items()},
+                 **{f"sigi_{k}": v for k, v in sig.items()}, **{f"bg_{k}": v for k, v in bgs.items()})
+        print(f"wrote {a.rows_out}")
 
     rows_out = []
     de, ee = a.d_edges, a.e2_edges
