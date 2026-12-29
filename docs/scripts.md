@@ -9,7 +9,7 @@ extend it with an option that defaults to today's behaviour rather
 than adding a second script beside it -- see CLAUDE.md, "One script
 per job, and it lives in the repo".
 
-395 scripts.
+396 scripts.
 
 ## Start here
 
@@ -47,6 +47,7 @@ per job, and it lives in the repo".
 | `poly/average_checkpoints.py` | Average a run's checkpoints over several epochs into one checkpoint that predict and rb_export.sbatch read. |
 | `poly/bench_train_step.py` | Seconds per training step of a config, split into data loading and GPU compute, at several mc_samples. |
 | `poly/careless_configs.py` | The careless recipes used for the Laue data, as flag lists. |
+| `poly/compare_integrations.py` | Two integrations of one Laue reflection list, against the shoebox pixels: background and intensity by resolution and E^2. |
 | `poly/compare_laue_predictions.py` | Compare a rerun laue-dials prediction with the reflection list an integrator dataset was cut from. |
 | `poly/emit_merging_stats.py` | Write the canonical merging_stats.csv for a careless-scaled Laue run. |
 | `poly/estimate_wilson_init.py` | Estimate the Wilson prior's scale and B-factor from the raw counts. |
